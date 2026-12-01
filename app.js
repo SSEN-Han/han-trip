@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.2.3';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -619,7 +619,7 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
   const last = store.get('han-ver'); if(last && last !== APP_VERSION) setTimeout(() => toast(`업데이트됨 v${APP_VERSION}`), 500);
   store.set('han-ver', APP_VERSION);
   if('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')){
-    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
     let reloaded = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if(!reloaded){ reloaded = true; location.reload(); } });
   }
 })();
