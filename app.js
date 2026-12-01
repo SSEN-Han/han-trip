@@ -1,0 +1,565 @@
+/* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
+'use strict';
+{
+const APP_VERSION = '1.1.0';
+const C = window.HAN_CONFIG;
+
+/* ---------- 공통 ---------- */
+const $ = id => document.getElementById(id);
+const mem = {};
+const store = {
+  get(k){ try{ return localStorage.getItem(k); }catch(e){ return k in mem ? mem[k] : null; } },
+  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){ mem[k] = v; } },
+  del(k){ try{ localStorage.removeItem(k); }catch(e){ delete mem[k]; } },
+  json(k, d){ try{ const v = this.get(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
+  put(k, v){ this.set(k, JSON.stringify(v)); }
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const W = '일월화수목금토';
+const pD = s => { const [y,m,d] = String(s).slice(0,10).split('-').map(Number); return new Date(y, m-1, d); };
+const fD = d => `${d.getMonth()+1}/${d.getDate()}(${W[d.getDay()]})`;
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const sheetIdOf = url => (String(url || '').match(/\/spreadsheets\/d\/([\w-]+)/) || [])[1] || '';
+const q = s => `'${String(s).replace(/'/g, "''")}'`;
+let tt; const toast = m => { $('toast').textContent = m; $('toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('toast').classList.remove('on'), 2600); };
+function kstNow(){ const d = new Date(Date.now() + 9*3600e3); return d.toISOString().slice(0,19) + '+09:00'; }
+
+/* ---------- 연결 (Apps Script 중계 주소 + 연결 키, 폰에만 저장) ---------- */
+const conn = () => store.json('han-conn', null);
+function token(){ const c = conn(); return c && c.url && c.key ? c : null; }
+function takeConnectLink(){
+  const m = location.hash.match(/connect=([^&]+)/); if(!m) return;
+  try{ const [url, key] = decodeURIComponent(m[1]).split('|'); if(/^https:\/\/script\.google\.com\//.test(url) && key) { store.put('han-conn', { url, key }); setTimeout(() => toast('연결했어요'), 300); } }catch(e){}
+  history.replaceState(null, '', location.pathname);
+}
+function login(){ openConnect(); }
+class NeedLogin extends Error {}
+async function rpc(action, args = {}){
+  const c = token(); if(!c) throw new NeedLogin();
+  const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: c.key, action }, args)) });
+  if(!r.ok){ const e = new Error('HTTP ' + r.status); e.status = r.status >= 500 ? r.status : 503; throw e; }
+  const j = await r.json();
+  if(!j.ok){ if(j.error === 'BAD_KEY'){ store.del('han-conn'); throw new NeedLogin(); } const e = new Error(j.error); e.status = 400; throw e; }
+  return j.data;
+}
+async function myEmail(){ return store.get('han-email') || ''; }
+
+/* ---------- 데이터: ERP_TRIP ---------- */
+const KIND = { '구조':'S', '용접':'W', '설치':'I' };
+function tripFromRow(r, rowNo){
+  let j = {}; try{ j = JSON.parse(r[3] || '{}'); }catch(e){}
+  const checks = (j.checks || []).filter(c => c && c.kind);
+  const codes = checks.map(c => `${KIND[c.kind] || 'E'}${c.round || 1}`);
+  const proj = String(r[1] || '').trim();
+  return { id: r[0], row: rowNo, project: proj, owner: r[2], raw: j,
+    code: codes.length ? `${proj}-${codes.join(',')}` : proj,
+    kind: checks.map(c => `${c.kind}검사 ${c.round || 1}차`).join(' · ') || '출장',
+    start: j.start || '', end: j.end || '', traveler: j.traveler || '', inspector: j.inspector || '',
+    phone: ((j.inspectorPhone || '').match(/0\d{1,2}-?\d{3,4}-?\d{4}/) || [''])[0],
+    docs: (j.documents && j.documents.trip) || {}, rev: j.rev || 0 };
+}
+async function loadTrips(){
+  const d = await rpc('trips'); const rows = d.rows || []; if(d.owner) store.set('han-email', d.owner);
+  const trips = rows.map((r, i) => tripFromRow(r, i + 2)).filter(t => t.id && t.project);
+  store.put('han-trips', { at: Date.now(), trips });
+  return trips;
+}
+
+/* ---------- 데이터: SSEN_Note (업체명 · KEA 아이템) ---------- */
+function expandTab(title){
+  const toks = String(title).split(/[,&_\s]+/).filter(Boolean), out = [];
+  let year = '';
+  toks.forEach(t => { const m = t.match(/^(\d{2})-(\d{1,3})/); if(m){ year = m[1]; out.push(`${m[1]}-${m[2].padStart(3,'0')}`); } else if(/^\d{1,3}$/.test(t) && year) out.push(`${year}-${t.padStart(3,'0')}`); });
+  return out;
+}
+function parseNote(values){
+  const out = { company: '', items: [], sum: '' };
+  const head = String((values[0] || [])[0] || '');
+  if(head.includes('_')) out.company = head.split('_').slice(1).join('_').trim();
+  const hi = values.findIndex(r => r && r.some(c => String(c).trim() === 'No') && r.some(c => String(c).trim() === 'Model'));
+  if(hi < 0) return out;
+  const H = values[hi].map(c => String(c).trim()), H2 = (values[hi + 1] || []).map(c => String(c).trim());
+  const col = f => H.findIndex(f);
+  const cNo = col(c => c === 'No'), cModel = col(c => c === 'Model'), cVol = col(c => /^Vol/.test(c)), cQty = col(c => c === 'Qty'), cSN = col(c => c === 'SN');
+  const all = (lab) => H2.map((c,i) => c === lab ? i : -1).filter(i => i >= 0);
+  const certs = all('Certificate Number'), insp = all('Inspector'), dates = all('Date');
+  const V = (r, i) => i >= 0 ? String((r || [])[i] ?? '').trim() : '';
+  const rows = []; let blank = 0;
+  for(let i = hi + 2; i < values.length && blank < 2; i++){
+    const r = values[i] || [];
+    const has = [cNo, cModel, cSN, ...certs].some(c => V(r, c) && V(r, c) !== '-') || (V(r, cSN) === '-' && rows.length);
+    if(!has){ blank++; continue; } blank = 0; rows.push(r);
+  }
+  const groups = []; rows.forEach(r => { if(V(r, cNo) || !groups.length) groups.push([r]); else groups[groups.length - 1].push(r); });
+  groups.forEach(g => {
+    const no = V(g[0], cNo) || String(groups.indexOf(g) + 1), model = V(g[0], cModel), vol = V(g[0], cVol);
+    g.forEach((r, k) => out.items.push({ no: g.length > 1 ? `${no}-${k + 1}` : no, model: V(r, cModel) || model, vol: V(r, cVol) || vol,
+      qty: V(r, cQty) || '1', sn: V(r, cSN), w: V(r, certs[0]), wi: [V(r, dates[0]), V(r, insp[0])].filter(Boolean).join(' · '),
+      s: V(r, certs[1]), si: [V(r, dates[1]), V(r, insp[1])].filter(Boolean).join(' · ') }));
+  });
+  out.sum = `${groups.length}종${out.items.length}기`;
+  return out;
+}
+/* ---------- 데이터: 출장 상세 (노트 · 경비 내역서, 한 번에) ---------- */
+function expRows(v, first){
+  const rows = [];
+  (v || []).forEach((r, i) => { const g = k => String(r[k] ?? '').trim(); if(g(0) || g(4) || g(12) || g(23)) rows.push({ at: first + i, a: g(0), e: g(4), i: g(8), m: g(12), u: g(20), x: g(23), ab: g(27) }); });
+  return rows;
+}
+async function loadDetail(t){
+  const d = await rpc('detail', { project: t.project, expenseId: sheetIdOf(t.docs.expense) });
+  let n = { company: '', items: [], sum: '', gid: null };
+  if(d.note){ n = parseNote(d.note.values); n.gid = d.note.gid; }
+  const m = d.exp ? { id: d.exp.id, title: d.exp.title, tab: d.exp.tab, gid: d.exp.gid } : null;
+  return { note: n, meta: m, rows: d.exp ? expRows(d.exp.rows, d.exp.first) : [] };
+}
+
+/* ---------- 캐시 (출장별) ---------- */
+const cacheKey = id => 'han-trip-' + id;
+const tripCache = id => store.json(cacheKey(id), {});
+const saveTripCache = (id, patch) => store.put(cacheKey(id), Object.assign(tripCache(id), patch));
+
+/* ---------- 쓰기 대기열 (인터넷이 끊겨도 보관했다가 올림) ---------- */
+const queue = () => store.json('han-queue', []);
+const saveQueue = qu => store.put('han-queue', qu);
+function enqueue(op){ const qu = queue(); qu.push(Object.assign({ qid: Date.now() + Math.random().toString(36).slice(2,6) }, op)); saveQueue(qu); renderStatus(); flush(); }
+let flushing = false;
+async function flush(){
+  if(flushing || !navigator.onLine || !token()) return;
+  flushing = true;
+  try{
+    for(const op of queue()){
+      try{
+        if(op.type === 'expense') op.result = await writeExpense(op);
+        else if(op.type === 'todo') await writeTodo(op);
+        saveQueue(queue().filter(x => x.qid !== op.qid));
+        if(op.type === 'expense'){ toast(`경비 내역서 ${op.result}행에 기록했어요`); if(cur && cur.id === op.tripId) refreshCosts(true); }
+      }catch(e){
+        if(e instanceof NeedLogin) break;
+        if(e.status >= 400 && e.status < 500 && e.status !== 429){ op.error = e.message; saveQueue(queue().map(x => x.qid === op.qid ? op : x)); }
+        else break;
+      }
+    }
+  } finally { flushing = false; renderStatus(); }
+}
+window.addEventListener('online', flush);
+
+async function writeExpense(op){
+  const r = await rpc('addExpense', { id: op.meta.id, tab: op.meta.tab, row: op.row, raw: op.raw });
+  return r.row;
+}
+async function writeTodo(op){
+  const r = await rpc('todo', { tripId: op.tripId, op: op.action, k: op.key, done: op.done, item: op.item });
+  const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.prep){ tr.raw.prep = r.prep; tr.rev = r.rev; }
+}
+
+/* ---------- PDF: Gmail 첨부를 앱 안에 저장 (IndexedDB) ---------- */
+let dbp;
+function idb(){ return dbp || (dbp = new Promise((ok, no) => { const r = indexedDB.open('han-files', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); })); }
+async function fget(k){ const d = await idb(); return new Promise(ok => { const r = d.transaction('f').objectStore('f').get(k); r.onsuccess = () => ok(r.result || null); r.onerror = () => ok(null); }); }
+async function fput(k, v){ const d = await idb(); return new Promise(ok => { const t = d.transaction('f', 'readwrite'); t.objectStore('f').put(v, k); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
+async function fkeys(){ const d = await idb(); return new Promise(ok => { const r = d.transaction('f').objectStore('f').getAllKeys(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); }); }
+const mailIdOf = url => (String(url || '').match(/#[^/]*\/([0-9a-f]{10,})/i) || [])[1] || '';
+const mailUserOf = url => decodeURIComponent((String(url || '').match(/authuser=([^#&]+)/) || [])[1] || '');
+function tripFiles(t){
+  const seen = new Set(), out = [];
+  (t.raw.events || []).forEach(e => (e.attachments || []).forEach(n => { const id = mailIdOf(e.mailUrl), k = `${id}/${n}`; if(id && !seen.has(k)){ seen.add(k); out.push({ key: k, id, name: n, user: mailUserOf(e.mailUrl) }); } }));
+  return out;
+}
+const b64 = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(b.length); for(let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+let gotKeys = new Set(), dlState = null;
+async function downloadFiles(t){
+  const me = (await myEmail()).toLowerCase();
+  const files = tripFiles(t), mine = files.filter(f => !f.user || f.user.toLowerCase() === me);
+  gotKeys = new Set(await fkeys());
+  const todo = mine.filter(f => !gotKeys.has(f.key));
+  dlState = { total: mine.length, done: mine.length - todo.length, other: files.length - mine.length, fail: 0 };
+  renderDl();
+  for(const f of todo){
+    if(!cur || cur.id !== t.id) return;
+    try{
+      const d = await rpc('file', { id: f.id, name: f.name });
+      await fput(f.key, new Blob([b64(d.data)], { type: d.mime || 'application/pdf' }));
+      gotKeys.add(f.key); dlState.done++;
+    }catch(e){ if(e instanceof NeedLogin) throw e; dlState.fail++; }
+    renderDl(); renderPlan(true);
+  }
+  renderDl();
+}
+
+/* ---------- 테마 ---------- */
+const mq = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+const mode = () => store.get('han-theme') || 'system';
+function applyTheme(){
+  const m = mode(), dark = m === 'dark' || (m === 'system' && mq && mq.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+}
+if(mq) (mq.addEventListener ? mq.addEventListener('change', applyTheme) : mq.addListener(applyTheme));
+
+/* ---------- 화면: 목록 ---------- */
+let trips = [], cur = null, note = null, meta = null, costs = [], syncing = false, lastErr = '';
+function renderStatus(){
+  const c = store.json('han-trips', null), n = queue().length, err = queue().filter(x => x.error).length;
+  const at = c ? new Date(c.at) : null;
+  $('status').innerHTML = !token() && !c ? '' : `<span class="dot ${navigator.onLine && token() ? '' : 'off'}"></span>
+    <span>${syncing ? '<span class="spin"></span> 맞추는 중' : at ? `${at.getMonth()+1}/${at.getDate()} ${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')} 기준` : ''}</span>
+    ${n ? `<span style="color:var(--warning)">올리지 못한 변경 ${n}건${err ? ` (오류 ${err})` : ''}</span>` : ''}
+    ${!token() ? '<button id="reLogin">연결하기</button>' : '<button id="reSync">↻ 새로 맞추기</button>'}
+    ${lastErr ? `<span style="color:var(--danger)">${esc(lastErr)}</span>` : ''}`;
+  if($('reLogin')) $('reLogin').onclick = login;
+  if($('reSync')) $('reSync').onclick = () => sync(true);
+}
+function tripState(t){ const td = ymd(new Date()); return t.end && t.end < td ? 'past' : (t.start && t.start <= td ? 'now' : 'soon'); }
+function renderList(){
+  renderStatus();
+  if(!trips.length){
+    $('tripList').innerHTML = token() ? `<div class="ghead">출장</div><div class="group"><div class="empty">${syncing ? '불러오는 중…' : 'ERP에 등록된 출장이 없어요.'}</div></div>`
+      : `<div class="login"><p>받은 <b>연결 링크</b>를 사파리에서 열거나<br>아래에서 주소와 연결 키를 넣으면<br>ERP에 등록한 출장이 여기에 나와요.</p><button class="pbtn" id="loginBtn">연결하기</button></div>`;
+    if($('loginBtn')) $('loginBtn').onclick = login;
+    return;
+  }
+  const g = { now: [], soon: [], past: [] }; trips.forEach(t => g[tripState(t)].push(t));
+  g.now.sort((a,b) => a.start.localeCompare(b.start)); g.soon.sort((a,b) => a.start.localeCompare(b.start)); g.past.sort((a,b) => b.start.localeCompare(a.start));
+  const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장' };
+  $('tripList').innerHTML = ['now','soon','past'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
+    const co = tripCache(t.id).company || '';
+    const per = t.start ? (() => { const a = pD(t.start), b = pD(t.end || t.start), n = Math.round((b - a) / 864e5) + 1; return `${fD(a)} ~ ${fD(b)} · ${n-1}박 ${n}일`; })() : '날짜 미정';
+    const p = t.raw.prep || {}, its = todoItems(t), done = its.filter(x => x.done).length;
+    return `<div class="cell press trow" data-id="${esc(t.id)}"><div class="body"><div class="t">${esc(t.code)} · ${esc(t.kind)}</div>
+      <div class="m">${[co, t.traveler].filter(Boolean).map(esc).join(' · ')}</div><div class="m">${per}${k !== 'past' && its.length ? ` · 할 일 ${done}/${its.length}` : ''}</div></div>
+      ${k === 'now' ? '<span class="badge">진행 중</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('');
+  document.querySelectorAll('.trow').forEach(r => r.onclick = () => openTrip(r.dataset.id));
+}
+function showList(){
+  cur = null; document.body.classList.add('listmode'); $('v-list').classList.add('on'); $('v-trip').classList.remove('on');
+  $('navLeft').style.display = 'none'; $('smallTitle').textContent = '출장'; renderList(); window.scrollTo(0,0); onScroll();
+}
+$('backBtn').onclick = showList;
+
+/* ---------- 화면: 출장 ---------- */
+const closedDays = new Set();
+function openTrip(id){
+  cur = trips.find(t => t.id === id); if(!cur) return;
+  const c = tripCache(id); note = c.note || null; meta = c.meta || null; costs = c.costs || [];
+  document.body.classList.remove('listmode'); $('v-list').classList.remove('on'); $('v-trip').classList.add('on'); $('navLeft').style.display = '';
+  closedDays.clear(); clearSms(); dlState = null;
+  fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
+  renderInfo(); renderPlan(); renderDocs(); renderCosts(); buildBillTo(); showTab('info');
+  loadTripDetail(cur);
+}
+async function loadTripDetail(t){
+  try{
+    const d = await loadDetail(t);
+    if(cur !== t) return;
+    note = d.note; meta = d.meta; setCosts(t, d.rows);
+    saveTripCache(t.id, { note, meta, company: note && note.company, costs: d.rows });
+    renderInfo(); renderDocs(); buildBillTo(); renderCosts();
+    if(cur === t) await downloadFiles(t);
+  }catch(e){ if(e instanceof NeedLogin){ renderDl(); } }
+}
+function showTab(t){
+  document.querySelectorAll('.tab').forEach(s => s.classList.toggle('on', s.id === 't-' + t));
+  document.querySelectorAll('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  $('smallTitle').textContent = $('t-' + t).dataset.title; window.scrollTo(0,0); onScroll();
+}
+document.querySelectorAll('#tabbar button').forEach(b => b.onclick = () => showTab(b.dataset.t));
+const onScroll = () => $('nav').classList.toggle('scrolled', window.scrollY > 30);
+window.addEventListener('scroll', onScroll, { passive: true });
+
+/* 개요 · 할 일 */
+function todoItems(t){
+  const p = t.raw.prep || {}, done = p.done || {}, items = p.items || [], order = p.order || [], out = [], used = new Set();
+  const byId = Object.fromEntries(items.map(x => [x.id, x]));
+  const push = (key, text, steps, tag) => { if(used.has(key)) return; used.add(key); out.push({ key, text, steps, tag, done: !!done[key] }); };
+  order.forEach(k => { if(byId[k]) push(k, byId[k].title, byId[k].steps); else if(k.startsWith('sug:')) push(k, k.slice(4), null, '추천'); });
+  items.forEach(x => push(x.id, x.title, x.steps));
+  return out.filter(x => x.text || (x.steps && x.steps.length));
+}
+function renderInfo(){
+  const t = cur, co = (note && note.company) || tripCache(t.id).company || '';
+  $('infoSub').innerHTML = `<b>${esc(t.code)}</b>${co ? ' · ' + esc(co) : ''}`;
+  const a = t.start ? pD(t.start) : null, b = t.end ? pD(t.end) : a, n = a ? Math.round((b - a) / 864e5) + 1 : 0;
+  $('hero').innerHTML = `<div class="wide"><span class="kind">${esc(t.kind)}</span></div>
+    <div class="wide"><div><div class="k">기간</div><div class="v">${a ? `${fD(a)} ~ ${fD(b)}` : '미정'}</div></div>${n ? `<span class="pill">${n-1}박 ${n}일</span>` : ''}</div>
+    <div><div class="k">출장자</div><div class="v">${esc(t.traveler || '-')}</div></div>
+    <div><div class="k">검사원</div><div class="v">${esc(t.inspector || '-')}</div></div>
+    ${t.phone ? `<div class="wide" style="display:block"><div class="k">검사원 연락처</div><div class="v"><a class="tel" href="tel:${esc(t.phone.replace(/-/g,''))}">${esc(t.phone)}</a></div></div>` : ''}`;
+  const its = todoItems(t), open = its.filter(x => !x.done), done = its.filter(x => x.done), pend = queue().some(x => x.type === 'todo' && x.tripId === t.id);
+  $('todoHead').textContent = `출장 전 해야 할 일 · ${done.length}/${its.length}`;
+  const label = x => x.steps && x.steps.length ? `<span class="chain">${x.steps.map(s => `<span>${esc(s)}</span>`).join('→')}</span>` : esc(x.text);
+  $('todo').innerHTML = (open.length ? open : []).map(x => `<label class="cell"><input type="checkbox" class="chk" data-k="${esc(x.key)}"><div class="body"><div class="t">${label(x)}</div></div>${x.tag ? `<span class="pill" style="background:var(--secondary-tint);color:var(--secondary)">${esc(x.tag)}</span>` : ''}</label>`).join('')
+    + done.map(x => `<label class="cell done"><input type="checkbox" class="chk" data-k="${esc(x.key)}" checked><div class="body"><div class="t">${label(x)}</div></div></label>`).join('')
+    || '<div class="empty">할 일이 없어요.</div>';
+  $('doneFoot').innerHTML = C.WRITE_TODO ? (pend ? '<span style="color:var(--warning)">● 아직 올리지 못했어요 · 연결되면 저장</span>' : '<span style="color:var(--success)">● PC(ERP)와 같은 목록</span>') : '';
+  document.querySelectorAll('#todo .chk').forEach(c => c.onchange = () => setTodo(c.dataset.k, c.checked));
+}
+function setTodo(key, on){
+  const p = cur.raw.prep = cur.raw.prep || {}; p.done = p.done || {};
+  if(on) p.done[key] = true; else delete p.done[key];
+  if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'done', key, done: on });
+  renderInfo();
+}
+function addTodo(){
+  const v = $('todoNew').value.trim(); if(!v) return;
+  const item = { id: (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)), group: 'todo', title: v };
+  const p = cur.raw.prep = cur.raw.prep || {}; (p.items = p.items || []).push(item);
+  if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'add', item });
+  $('todoNew').value = ''; renderInfo();
+}
+$('todoAddBtn').onclick = addTodo;
+$('todoNew').addEventListener('keydown', e => { if(e.key === 'Enter') addTodo(); });
+
+/* 일정 */
+const ALM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.2 1.6M4 5.5 6.5 3M20 5.5 17.5 3"/></svg>';
+const alarms = () => store.json('han-alarms', {});
+const evKey = (t, e) => `${t.id}|${e.date}|${e.time}|${e.title}`;
+function planDays(t){
+  const ev = (t.raw.events || []).slice().sort((a,b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  const days = []; ev.forEach(e => { const d = days[days.length - 1]; if(d && d.d === e.date) d.items.push(e); else days.push({ d: e.date, items: [e] }); });
+  return days;
+}
+function renderDl(){
+  const files = cur ? tripFiles(cur) : [];
+  if(!files.length){ $('dlBox').innerHTML = ''; return; }
+  if(!token() && !dlState){ $('dlBox').innerHTML = `<div class="dl">파일 ${files.length}개 · 연결하면 받아 둘게요</div>`; return; }
+  if(!dlState){ $('dlBox').innerHTML = `<div class="dl"><span class="spin"></span> 파일 확인 중</div>`; return; }
+  const s = dlState, other = s.other ? ` · 다른 사람 메일함 ${s.other}개는 원문 메일로` : '', fail = s.fail ? ` · 실패 ${s.fail}` : '';
+  $('dlBox').innerHTML = s.done + s.fail >= s.total
+    ? `<div class="dl ok">⬇ 파일 ${s.done}개 받음 · 인터넷 없이 열 수 있어요${other}${fail}</div>`
+    : `<div class="dl"><span>파일 받는 중 ${s.done}/${s.total}</span><span class="bar2"><i style="width:${s.total ? s.done / s.total * 100 : 0}%"></i></span></div>`;
+}
+function renderPlan(keepScroll){
+  if(!cur) return;
+  const days = planDays(cur), total = days.reduce((n,d) => n + d.items.length, 0), today = ymd(new Date()), al = alarms();
+  $('planSub').textContent = days.length ? `${days.length}일 · ${total}건` : 'ERP에 등록된 일정이 아직 없어요.';
+  renderDl();
+  $('days').innerHTML = days.map(day => {
+    const closed = closedDays.has(day.d);
+    return `<div class="ghead dayh ${closed ? 'closed' : ''}" data-d="${esc(day.d)}"><span>${day.d === today ? '<b class="today">오늘 · </b>' : ''}${fD(pD(day.d))} · ${day.items.length}건</span><span class="chev">›</span></div>
+      ${closed ? '' : `<div class="group">${day.items.map(e => {
+        const k = evKey(cur, e), a = al[k], mid = mailIdOf(e.mailUrl);
+        const files = (e.attachments || []).map(n => { const fk = `${mid}/${n}`, got = gotKeys.has(fk);
+          return `<a class="file ${got ? '' : 'none'}" href="#" data-fk="${esc(fk)}" data-name="${esc(n)}" data-mail="${esc(e.mailUrl || '')}">${got ? '<span class="got">⬇</span> ' : ''}${esc(n)}</a>`; }).join('');
+        const mail = e.mailUrl ? `<a class="file" href="${esc(e.mailUrl)}" target="_blank" rel="noopener">원문 메일</a>` : '';
+        return `<div class="cell ev"><span class="time">${esc(e.time || '')}</span><div class="body">
+          <div class="t">${esc(e.title)}${e.hint ? ` <span class="pill acc" style="font-size:12px">${esc(e.hint)}</span>` : ''}</div>
+          ${e.detail ? `<div class="m">${linkify(e.detail)}</div>` : ''}
+          ${a ? `<div class="alm-when">⏰ ${esc(a)}</div>` : ''}
+          ${files || mail ? `<div class="files">${files}${mail}</div>` : ''}
+        </div>${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div>`; }).join('')}</div>`}`;
+  }).join('');
+  document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
+  document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
+  document.querySelectorAll('#days .file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name, f.dataset.mail); });
+}
+function linkify(s){ return esc(s).replace(/https?:\/\/[^\s<]+/g, u => `<a class="tel" href="${u}" target="_blank" rel="noopener">지도 ↗</a>`); }
+async function openFile(fk, name, mail){
+  const blob = await fget(fk);
+  if(!blob){ if(mail) window.open(mail, '_blank'); else toast('아직 받지 못한 파일이에요'); return; }
+  const url = URL.createObjectURL(blob);
+  openSheet(name, `<div class="group"><a class="cell press" href="${url}" target="_blank" rel="noopener"><span class="body">보기</span><span class="chev">›</span></a>
+    ${navigator.canShare ? '<div class="cell press" id="shareFile"><span class="body">공유 · 파일 앱에 저장</span><span class="chev">›</span></div>' : ''}</div>
+    <div class="gfoot">앱 안에 저장된 파일이라 인터넷 없이 열려요.</div>`);
+  if($('shareFile')) $('shareFile').onclick = async () => { const file = new File([blob], name, { type: blob.type || 'application/pdf' });
+    try{ if(navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: name }); }catch(e){} };
+}
+function openAlarm(k){
+  const [, d, t, title] = k.split('|'); const [h, m] = t.split(':').map(Number), base = h * 60 + m;
+  const opts = [['일정 시각',0],['30분 전',30],['1시간 전',60],['3시간 전',180]].map(([l,o]) => { const v = (base - o + 1440) % 1440; return [l, `${String(Math.floor(v/60)).padStart(2,'0')}:${String(v%60).padStart(2,'0')}`]; });
+  const cur0 = alarms()[k];
+  openSheet('알람', `<div class="ghead">${fD(pD(d))} ${esc(t)} · ${esc(title)}</div>
+    <div class="group">${opts.map(([l,v]) => `<div class="cell press" data-v="${v}" data-l="${l}"><span class="body">${l}</span><span class="val">${v}</span></div>`).join('')}</div>
+    <div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요.</div>
+    ${cur0 ? '<div class="group" style="margin-top:20px"><div class="cell press" id="almOff" style="color:var(--danger)">알람 표시 지우기</div></div>' : ''}`);
+  document.querySelectorAll('#sheetBody [data-v]').forEach(c => c.onclick = () => {
+    const A = alarms(); A[k] = `${c.dataset.v} (${c.dataset.l})`; store.put('han-alarms', A); closeSheet(); renderPlan(true);
+    location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(C.ALARM_SHORTCUT)}&input=text&text=${encodeURIComponent(`${c.dataset.v}|${title}`)}`;
+  });
+  if($('almOff')) $('almOff').onclick = () => { const A = alarms(); delete A[k]; store.put('han-alarms', A); closeSheet(); renderPlan(true); };
+}
+
+/* 문서 · 사진 · KEA 아이템 */
+function renderDocs(){
+  const t = cur, d = t.docs, co = t.code.split('-').slice(2).join('-');
+  const row = (url, ic, cls, title, code) => url ? `<a class="cell press doc" href="${esc(url)}" target="_blank" rel="noopener"><span class="ic ${cls}">${ic}</span>
+    <div class="body"><div class="t">${esc(title)}</div><div class="m">${t.start ? fD(pD(t.start)).replace(/\(.\)/,'') + ' · ' : ''}${esc(t.traveler)}</div><div class="code">${esc(code)}</div></div><span class="chev">›</span></a>` : '';
+  $('reports').innerHTML = row(d.report, 'DOC', 'd', `${t.kind} · 보고서`, t.code) || '<div class="empty">PC에서 등록한 보고서가 없어요.</div>';
+  $('photos').innerHTML = row(d.album || d.photo, 'IMG', 'p', `${t.kind} · 사진 앨범`, `${t.code}-PHOTO`) || '<div class="empty">PC에서 등록한 사진이 없어요.</div>';
+  const L = (note && note.items) || [];
+  $('itemSum').textContent = note ? note.sum || '0기' : '불러오는 중';
+  $('noteLink').href = note && note.gid != null ? `https://docs.google.com/spreadsheets/d/1qAmlz1pOiLePqoZk69ZoGGtCcptLG68NO9uGF6OX1Ko/edit#gid=${note.gid}` : '#';
+  $('items').innerHTML = L.length ? L.map(x => `<div class="cell it" style="align-items:flex-start"><span class="no">${esc(x.no)}</span><div class="body">
+    <div class="t">${esc(x.model)} <span style="font-weight:400;color:var(--ink-sub);font-size:15px">· ${esc(x.vol)} m³ · ${esc(x.qty)}대</span></div>
+    ${x.w ? `<div class="cert"><b>용접</b><button class="w" data-c="${esc(x.w)}">${esc(x.w)}</button><small>${esc(x.wi)}</small></div>` : ''}
+    ${x.s ? `<div class="cert"><b>구조</b><button class="s" data-c="${esc(x.s)}">${esc(x.s)}</button><small>${esc(x.si)}</small></div>` : ''}
+  </div></div>`).join('') : `<div class="empty">${note ? '프로젝트 노트에 등록된 아이템이 없어요.' : '불러오는 중…'}</div>`;
+  document.querySelectorAll('.cert button').forEach(b => b.onclick = async () => { try{ await navigator.clipboard.writeText(b.dataset.c); toast('복사됨 · ' + b.dataset.c); }catch(e){ toast(b.dataset.c); } });
+}
+
+/* 경비 */
+const NODEC = ['KRW','JPY'];
+const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); return NODEC.includes(c) ? Math.round(n).toLocaleString('ko-KR') : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+const inAmt = (v, c) => NODEC.includes(c) ? String(Math.round(v)) : Number(v).toFixed(2);
+function parseSms(txt){
+  const s = txt.replace(/\[Web발신\]/g, ' ').replace(/\s+/g, ' ').trim(), r = {};
+  const c = s.match(/\((\d{4})\)/); if(c) r.card = c[1];
+  let m = s.match(/\b([A-Z]{3})\s*(-?[\d,]+(?:\.\d+)?)/);
+  if(m){ r.cur = m[1]; r.amt = parseFloat(m[2].replace(/,/g,'')); }
+  else if((m = s.match(/(-?[\d,]+)\s*원/))){ r.cur = 'KRW'; r.amt = parseInt(m[1].replace(/,/g,''), 10); }
+  const d = s.match(/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})/);
+  if(d){ const now = new Date(); let y = now.getFullYear(); if(+d[1] > now.getMonth() + 2) y--;
+    r.date = `${y}-${d[1].padStart(2,'0')}-${d[2].padStart(2,'0')}`;
+    const rest = s.slice(s.indexOf(d[0]) + d[0].length).replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
+  r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
+  return r;
+}
+const shortName = c => String(c || '').replace(/\(주\)|주식회사|\(유\)/g, '').trim();
+const customBills = () => store.json('han-billto', []);
+function buildBillTo(){
+  const co = shortName((note && note.company) || (cur && tripCache(cur.id).company) || '');
+  const opts = ['SSEN', ...(co ? [co] : []), ...customBills().filter(x => x !== co && x !== 'SSEN')];
+  const keep = $('f-a').value;
+  $('f-a').innerHTML = opts.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('') + '<option value="__new">＋ 직접 입력</option>';
+  $('f-a').value = opts.includes(keep) ? keep : 'SSEN'; if($('f-a').value !== '__new') $('f-a2').style.display = 'none'; paintBill();
+}
+function paintBill(){ const v = $('f-a').value; $('f-a').classList.toggle('ssen-sel', v === 'SSEN'); $('f-a').classList.toggle('client-sel', v !== 'SSEN' && v !== '__new'); }
+$('f-a').addEventListener('change', () => { const n = $('f-a').value === '__new'; $('f-a2').style.display = n ? '' : 'none'; if(n) $('f-a2').focus(); paintBill(); });
+function fillFromSms(){
+  const raw = $('sms').value.trim(); if(!raw){ $('smsMsg').innerHTML = ''; return; }
+  const r = parseSms(raw);
+  $('f-a').value = 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
+  $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; $('f-u').value = r.cur || 'KRW';
+  $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
+  $('f-ab').value = r.card ? `${C.PAYER_PREFIX}(${r.card})` : '';
+  ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
+  const miss = [!r.date && '날짜', !r.shop && '내역', r.amt == null && '금액', !r.card && '카드'].filter(Boolean);
+  $('smsMsg').innerHTML = r.cancel ? '<div class="note warn">취소 문자예요. 금액을 마이너스로 넣었어요.</div>'
+    : miss.length ? `<div class="note warn">${miss.join(' · ')}을(를) 못 읽었어요. 직접 넣어 주세요.</div>`
+    : `<div class="note ok">읽었어요${r.overseas ? ' · 해외 결제' : ''}. 확인 후 추가를 누르세요.</div>`;
+  $('addMsg').innerHTML = '';
+}
+let fillT; $('sms').addEventListener('input', () => { clearTimeout(fillT); fillT = setTimeout(fillFromSms, 250); });
+function clearSms(){ $('sms').value = ''; $('smsMsg').innerHTML = ''; $('addMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => { $(id).value = ''; $(id).classList.remove('miss'); }); $('f-u').value = 'KRW'; $('f-i').value = '-'; }
+$('clearBtn').onclick = clearSms;
+$('rcptNo').onclick = () => { const nums = costs.map(r => parseInt(r.i, 10)).filter(n => !isNaN(n)); $('f-i').value = String((nums.length ? Math.max(...nums) : 0) + 1); };
+$('rcptDash').onclick = () => { $('f-i').value = '-'; };
+const reAmt = () => { const v = parseFloat(String($('f-x').value).replace(/,/g,'')); if(!isNaN(v)) $('f-x').value = inAmt(v, $('f-u').value); };
+$('f-x').addEventListener('blur', reAmt); $('f-u').addEventListener('change', reAmt);
+function addExpense(force){
+  if(!meta){ $('addMsg').innerHTML = '<div class="note err">이 출장에 경비 내역서가 연결되어 있지 않아요. ERP에서 경비 시트를 등록해 주세요.</div>'; return; }
+  const amt = parseFloat(String($('f-x').value).replace(/,/g, ''));
+  const bill = $('f-a').value === '__new' ? $('f-a2').value.trim() : $('f-a').value;
+  if(!bill){ $('addMsg').innerHTML = '<div class="note err">청구처 업체명을 넣어 주세요.</div>'; return; }
+  const cur2 = $('f-u').value, amtN = NODEC.includes(cur2) ? Math.round(amt) : Math.round(amt * 100) / 100;
+  const row = { a: bill, e: $('f-e').value, i: $('f-i').value.trim() || '-', m: $('f-m').value.trim(), u: cur2, x: amtN, ab: $('f-ab').value.trim() };
+  if(!row.e || !row.m || isNaN(amt)){ $('addMsg').innerHTML = '<div class="note err">날짜 · 내역 · 금액은 꼭 넣어 주세요.</div>'; return; }
+  if(!force){
+    const dup = costs.find(x => x.e === row.e && Number(String(x.x).replace(/,/g,'')) === amtN && x.ab === row.ab);
+    if(dup){ $('addMsg').innerHTML = `<div class="note warn">${dup.at}행과 날짜 · 금액 · 카드가 같아요. 중복인가요?<button id="forceAdd">그래도 추가</button></div>`; $('forceAdd').onclick = () => addExpense(true); return; }
+  }
+  if($('f-a').value === '__new'){ const L = customBills(); if(!L.includes(bill)){ L.push(bill); store.put('han-billto', L); } }
+  const raw = $('sms').value.trim();
+  costs.push(Object.assign({ at: '…', pending: true }, row));
+  enqueue({ type: 'expense', tripId: cur.id, meta, row, raw });
+  $('addMsg').innerHTML = `<div class="note ok">${navigator.onLine && token() ? '경비 내역서에 기록하는 중…' : '인터넷이 연결되면 경비 내역서에 기록할게요.'}</div>`;
+  $('sms').value = ''; $('smsMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).value = ''); $('f-i').value = '-'; buildBillTo();
+  renderCosts();
+  setTimeout(() => { $('sms').scrollIntoView({ behavior: 'smooth', block: 'center' }); try{ $('sms').focus({ preventScroll: true }); }catch(e){} }, 900);
+}
+$('addBtn').onclick = () => addExpense(false);
+let costNewest = store.get('han-cost-sort') !== 'old';
+$('costSort').onclick = () => { costNewest = !costNewest; store.set('han-cost-sort', costNewest ? 'new' : 'old'); renderCosts(); };
+function setCosts(t, rows){
+  const pend = queue().filter(x => x.type === 'expense' && x.tripId === t.id).map(x => Object.assign({ at: '…', pending: true }, x.row));
+  costs = rows.concat(pend);
+}
+async function refreshCosts(silent){
+  if(!cur) return;
+  try{ const t = cur, d = await loadDetail(t); if(cur !== t) return;
+    meta = d.meta; setCosts(t, d.rows); saveTripCache(t.id, { costs: d.rows, meta }); renderCosts(); }
+  catch(e){ if(!silent) toast('경비를 불러오지 못했어요'); }
+}
+function renderCosts(){
+  if(!cur) return;
+  $('sheetCard').innerHTML = meta ? `<a class="cell press doc" href="https://docs.google.com/spreadsheets/d/${esc(meta.id)}/edit#gid=${esc(meta.gid)}" target="_blank" rel="noopener">
+    <span class="ic s">XLS</span><div class="body"><div class="t">경비 내역서</div><div class="m">${esc(meta.tab)} · ${costs.length}건</div><div class="code">${esc(meta.title)}</div></div><span class="chev">›</span></a>`
+    : `<div class="empty">${cur.docs.expense ? '불러오는 중…' : 'ERP에 경비 시트가 연결되어 있지 않아요.'}</div>`;
+  const list = costs.slice(); if(costNewest) list.reverse();
+  $('costSort').textContent = costNewest ? '최신순 ↓' : '오래된순 ↑';
+  $('costCount').textContent = `${costs.length}건`;
+  $('costs').innerHTML = list.length ? list.map(r => `<div class="cell"><div class="body"><div class="t">${esc(r.m)}</div>
+      <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}</div></div>
+      <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
+  const sum = {}; costs.forEach(r => { const n = Number(String(r.x).replace(/,/g,'')); if(!isNaN(n)) sum[r.u] = (sum[r.u] || 0) + n; });
+  $('tot').innerHTML = Object.entries(sum).map(([c,v]) => `<span class="pill">${esc(c)} ${fmtAmt(v, c)}</span>`).join('');
+}
+
+/* ---------- 시트(아래에서 올라오는 창) · 설정 ---------- */
+function openSheet(title, html){ $('sheetTitle').textContent = title; $('sheetBody').innerHTML = html; $('scrim').classList.add('on'); $('sheet').classList.add('on'); }
+function closeSheet(){ $('scrim').classList.remove('on'); $('sheet').classList.remove('on'); }
+$('scrim').onclick = closeSheet; $('sheetDone').onclick = closeSheet;
+document.addEventListener('keydown', e => { if(e.key === 'Escape') closeSheet(); });
+$('setBtn').onclick = () => {
+  const qu = queue();
+  openSheet('설정', `<div class="ghead">화면 테마</div>
+    <div class="seg"><button data-mode="system">시스템 설정</button><button data-mode="light">라이트</button><button data-mode="dark">다크</button></div>
+    <div class="gfoot">처음에는 시스템 설정을 따라요.</div>
+    <div class="ghead">연결</div>
+    <div class="group"><div class="cell"><span class="lab">계정</span><span class="val">${esc(store.get('han-email') || '연결 안 됨')}</span></div>
+      <div class="cell"><span class="lab">대기</span><span class="val">${qu.length}건</span></div>
+      ${qu.some(x => x.error) ? '<div class="cell press" id="dropErr" style="color:var(--danger)">오류 난 변경 지우기</div>' : ''}
+      <div class="cell press" id="relog" style="color:var(--primary)">${token() ? '연결 정보 바꾸기' : '연결하기'}</div></div>
+    <div class="ver">출장 v${APP_VERSION} · 새로고침하면 새 버전을 확인해요</div>`);
+  document.querySelectorAll('#sheetBody [data-mode]').forEach(b => b.onclick = () => { store.set('han-theme', b.dataset.mode); applyTheme(); });
+  $('relog').onclick = () => openConnect();
+  if($('dropErr')) $('dropErr').onclick = () => { saveQueue(queue().filter(x => !x.error)); closeSheet(); renderStatus(); };
+  applyTheme();
+};
+
+function openConnect(){
+  const c = conn() || {};
+  openSheet('연결', `<div class="ghead">Apps Script 주소</div><div class="group"><label class="cell"><input id="cUrl" style="text-align:left" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></label></div>
+    <div class="ghead">연결 키</div><div class="group"><label class="cell"><input id="cKey" style="text-align:left" placeholder="키" value="${esc(c.key || '')}"></label></div>
+    <button class="pbtn" id="cSave">저장하고 불러오기</button><div id="cMsg"></div>
+    <div class="gfoot">이 폰에만 저장돼요.</div>`);
+  $('cSave').onclick = () => {
+    const url = $('cUrl').value.trim(), key = $('cKey').value.trim();
+    if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
+    store.put('han-conn', { url, key }); closeSheet(); sync(true);
+  };
+}
+
+/* ---------- 맞추기 ---------- */
+async function sync(manual){
+  if(syncing) return; syncing = true; lastErr = ''; renderStatus();
+  try{
+    trips = await loadTrips(); await flush();
+    if(cur){ const t = trips.find(x => x.id === cur.id); if(t){ cur = t; renderInfo(); renderPlan(true); renderDocs(); loadTripDetail(t); } }
+    else renderList();
+    if(manual) toast('최신으로 맞췄어요');
+  }catch(e){ if(!(e instanceof NeedLogin)) lastErr = '불러오지 못했어요 (' + e.message + ')'; }
+  finally{ syncing = false; cur ? null : renderList(); renderStatus(); }
+}
+
+/* ---------- 시작 ---------- */
+takeConnectLink();
+applyTheme();
+const cached = store.json('han-trips', null);
+trips = cached ? cached.trips : [];
+showList();
+if(token()) sync(false);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && token()) { flush(); } });
+
+// 업데이트 확인: 새로고침하면 새 버전을 받음
+(function(){
+  const last = store.get('han-ver'); if(last && last !== APP_VERSION) setTimeout(() => toast(`업데이트됨 v${APP_VERSION}`), 500);
+  store.set('han-ver', APP_VERSION);
+  if('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')){
+    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+    let reloaded = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if(!reloaded){ reloaded = true; location.reload(); } });
+  }
+})();
+window.__han = { parseSms, parseNote, expandTab, tripFromRow, todoItems, state: () => ({ trips, cur, note, meta, costs, queue: queue() }) };
+}

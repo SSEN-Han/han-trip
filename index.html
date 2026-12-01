@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f2f2f7">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="출장">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="app.css">
+<title>출장</title>
+</head>
+<body class="listmode">
+<div class="nav" id="nav">
+  <div class="left" id="navLeft" style="display:none"><button class="back" id="backBtn" aria-label="출장 목록"><svg viewBox="0 0 13 21" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2 2.5 10.5l8 8.5"/></svg>출장</button></div>
+  <span class="small" id="smallTitle">출장</span>
+  <div class="right"><button class="navbtn" id="setBtn" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<main>
+<section class="view on" id="v-list">
+  <h1 class="large">출장</h1>
+  <div class="status" id="status"></div>
+  <div id="tripList"></div>
+</section>
+
+<div class="view" id="v-trip">
+  <section class="tab on" id="t-info" data-title="개요">
+    <h1 class="large">개요</h1>
+    <p class="lsub" id="infoSub"></p>
+    <div class="hero" id="hero"></div>
+    <div class="ghead" id="todoHead"></div>
+    <div class="group" id="todo"></div>
+    <div class="group" style="margin-top:8px"><div class="cell"><input id="todoNew" style="text-align:left" placeholder="할 일 추가" enterkeyhint="done"><button class="sbtn" id="todoAddBtn">추가</button></div></div>
+    <div class="gfoot" id="doneFoot"></div>
+  </section>
+
+  <section class="tab" id="t-plan" data-title="일정">
+    <h1 class="large">일정</h1>
+    <p class="lsub" id="planSub"></p>
+    <div id="dlBox"></div>
+    <div id="days"></div>
+  </section>
+
+  <section class="tab" id="t-docs" data-title="문서 · 사진">
+    <h1 class="large">문서 · 사진</h1>
+    <p class="lsub">누르면 구글 문서 · 구글 포토 앱으로 열려요.</p>
+    <div class="ghead">검사보고서</div>
+    <div class="group" id="reports"></div>
+    <div class="ghead">사진</div>
+    <div class="group" id="photos"></div>
+    <div class="ghead"><span>KEA 검사 아이템 · <span id="itemSum"></span></span><a href="#" id="noteLink" target="_blank" rel="noopener">프로젝트 노트 ↗</a></div>
+    <div class="group" id="items"></div>
+    <div class="gfoot">합격증 번호를 누르면 복사돼요.</div>
+  </section>
+
+  <section class="tab" id="t-cost" data-title="경비">
+    <h1 class="large">경비</h1>
+    <p class="lsub">카드 문자를 붙여넣으면 7칸이 채워지고, 추가를 누르면 경비 내역서에 바로 기록돼요.</p>
+    <div class="ghead">경비 내역서</div>
+    <div class="group" id="sheetCard"></div>
+
+    <div class="ghead">카드 문자 붙여넣기<button id="clearBtn">지우기</button></div>
+    <div class="group"><textarea id="sms" placeholder="[Web발신]&#10;IBK기업BC(3977)승인&#10;법인-한*웅님&#10;28,500원 일시불&#10;12/01 10:15&#10;플레이팅 인천공항 T2"></textarea></div>
+    <div id="smsMsg"></div>
+
+    <div class="ghead">기록할 내용 · 7칸</div>
+    <div class="group" id="form">
+      <div class="cell"><span class="lab">청구처</span><div class="inl"><select id="f-a"></select><input id="f-a2" placeholder="업체명 입력" style="display:none"></div></div>
+      <label class="cell"><span class="lab">날짜</span><input id="f-e" type="date"></label>
+      <div class="cell"><span class="lab">영수증</span><div class="inl"><input id="f-i" value="-"><button class="sbtn" type="button" id="rcptNo">번호</button><button class="sbtn" type="button" id="rcptDash">-</button></div></div>
+      <label class="cell"><span class="lab">내역</span><input id="f-m" placeholder="가맹점"></label>
+      <label class="cell"><span class="lab">단위</span><select id="f-u"><option>KRW</option><option>EUR</option><option>USD</option><option>JPY</option><option>GBP</option><option>CHF</option><option>CNY</option></select></label>
+      <label class="cell"><span class="lab">금액</span><input id="f-x" inputmode="decimal" placeholder="0"></label>
+      <label class="cell"><span class="lab">결제</span><input id="f-ab" placeholder="HAN(0000)"></label>
+    </div>
+    <div class="gfoot">문자 원문은 내역 칸의 메모로 함께 저장돼요.</div>
+    <button class="pbtn" id="addBtn">추가</button>
+    <div id="addMsg"></div>
+
+    <div class="ghead"><span>기록된 경비 · <span id="costCount"></span></span><button id="costSort">최신순 ↓</button></div>
+    <div class="group" id="costs"></div>
+    <div class="tot" id="tot"></div>
+  </section>
+</div>
+</main>
+
+<nav class="tabbar" id="tabbar">
+  <button class="on" data-t="info"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10h4a2 2 0 0 1 0 4h-4l-4 7H9l2-7H7l-2 2H2l2-4-2-4h3l2 2h4L9 3h3z"/></svg>개요</button>
+  <button data-t="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>일정</button>
+  <button data-t="docs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>문서·사진</button>
+  <button data-t="cost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></svg>경비</button>
+</nav>
+
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true">
+  <div class="grab"></div>
+  <div class="bar"><span id="sheetTitle"></span><button id="sheetDone">완료</button></div>
+  <div id="sheetBody"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
