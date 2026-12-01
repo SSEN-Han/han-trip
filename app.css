@@ -190,3 +190,16 @@ textarea::placeholder,.cell input::placeholder{color:var(--ink-faint)}
 .sw{position:relative;overflow:hidden}.sw+.sw{border-top:.5px solid var(--line)}
 .sw .delx{position:absolute;right:0;top:0;bottom:0;width:84px;border:0;background:#ff3b30;color:#fff;font-size:16px}
 .sw>.cell{position:relative;background:var(--surface);transition:transform .2s;touch-action:pan-y}
+
+/* v1.2.5 */
+.navbtn.fetchb{width:auto;padding:0 6px;font-size:15px;color:var(--primary);white-space:nowrap}
+.navbtn.fetchb.busy{opacity:.5;pointer-events:none}
+.addev{display:block;width:calc(100% - 32px);margin:12px 16px 0;border:0;background:var(--surface);color:var(--primary);border-radius:var(--r-card);padding:13px;font-size:17px;cursor:pointer}
+#days .sw{position:relative;overflow:hidden}#days .sw+.sw{border-top:.5px solid var(--line)}
+#days .sw .delx{position:absolute;right:0;top:0;bottom:0;width:84px;border:0;background:#ff3b30;color:#fff;font-size:16px}
+#days .sw>.cell{position:relative;background:var(--surface);transition:transform .2s;touch-action:pan-y}
+.lay{color:#ff9500;font-weight:600}
+.etag{font-size:11px;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:2px;font-weight:500}
+.etag.via{background:rgba(255,149,0,.15);color:#ff9500}.etag.app{background:rgba(52,199,89,.15);color:#34c759}
+.frm .cell input{text-align:left}
+.cand{display:flex;gap:12px;align-items:center}.cand input{width:22px;height:22px;flex:none;accent-color:var(--primary)}

@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.4';
+const APP_VERSION = '1.2.5';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -132,6 +132,7 @@ async function flush(){
       try{
         if(op.type === 'expense') op.result = await writeExpense(op);
         else if(op.type === 'todo') await writeTodo(op);
+        else if(op.type === 'event'){ const r = await rpc('event', { tripId: op.tripId, op: op.action, match: op.match, ev: op.ev }); const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.events){ tr.raw.events = r.events; tr.rev = r.rev; } }
         else if(op.type === 'delExpense') await rpc('delExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match });
         saveQueue(queue().filter(x => x.qid !== op.qid));
         if(op.type === 'delExpense'){ toast('경비를 지웠어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
@@ -174,23 +175,23 @@ function tripFiles(t){
 }
 const b64 = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(b.length); for(let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
 let gotKeys = new Set(), dlState = null;
-async function downloadFiles(t){
+async function downloadFiles(t, bg){
   const me = (await myEmail()).toLowerCase();
   const files = tripFiles(t), mine = files.filter(f => !f.user || f.user.toLowerCase() === me);
   gotKeys = new Set(await fkeys());
   const todo = mine.filter(f => !gotKeys.has(f.key));
-  dlState = { total: mine.length, done: mine.length - todo.length, other: files.length - mine.length, fail: 0 };
-  renderDl();
+  const st = { total: mine.length, done: mine.length - todo.length, other: files.length - mine.length, fail: 0 };
+  if(cur && cur.id === t.id){ dlState = st; renderDl(); }
   for(const f of todo){
-    if(!cur || cur.id !== t.id) return;
+    if(!bg && (!cur || cur.id !== t.id)) return;
     try{
       const d = await rpc('file', { id: f.id, name: f.name });
       await fput(f.key, new Blob([b64(d.data)], { type: d.mime || 'application/pdf' }));
-      gotKeys.add(f.key); dlState.done++;
-    }catch(e){ if(e instanceof NeedLogin) throw e; dlState.fail++; }
-    renderDl(); renderPlan(true);
+      gotKeys.add(f.key); st.done++;
+    }catch(e){ if(e instanceof NeedLogin) throw e; st.fail++; }
+    if(cur && cur.id === t.id){ dlState = st; renderDl(); renderPlan(true); }
   }
-  renderDl();
+  if(cur && cur.id === t.id){ dlState = st; renderDl(); }
 }
 
 /* ---------- 테마 ---------- */
@@ -212,10 +213,10 @@ function renderStatus(){
   $('status').innerHTML = !token() && !c ? '' : `<span class="dot ${navigator.onLine && token() ? '' : 'off'}"></span>
     <span>${syncing ? '<span class="spin"></span> 맞추는 중' : at ? `${at.getMonth()+1}/${at.getDate()} ${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')} 기준` : ''}</span>
     ${n ? `<span style="color:var(--warning)">올리지 못한 변경 ${n}건${err ? ` (오류 ${err})` : ''}</span>` : ''}
-    ${!token() ? '<button id="reLogin">연결하기</button>' : '<button id="reSync">↻ 새로 맞추기</button>'}
+    ${!token() ? '<button id="reLogin">연결하기</button>' : '<button id="reSync">↻ 가져오기</button>'}
     ${lastErr ? `<span style="color:var(--danger)">${esc(lastErr)}</span>` : ''}`;
   if($('reLogin')) $('reLogin').onclick = login;
-  if($('reSync')) $('reSync').onclick = () => sync(true);
+  if($('reSync')) $('reSync').onclick = fetchAll;
 }
 const withRank = s => String(s || '').split(/\s*,\s*/).filter(Boolean).map(n => { const r = (C.RANKS || {})[n.trim()]; return r && !n.includes(r) ? `${n.trim()} ${r}` : n.trim(); }).join(', ');
 const myName = () => (store.get('han-myname') || '').trim();
@@ -263,16 +264,16 @@ function openTrip(id){
   closedDays.clear(); clearSms(); dlState = null;
   fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
   renderInfo(); renderPlan(); renderDocs(); renderCosts(); buildBillTo(); showTab('info');
-  loadTripDetail(cur);
+  if(!('note' in c) && token()) loadTripDetail(cur, true);
 }
-async function loadTripDetail(t){
+async function loadTripDetail(t, withFiles){
   try{
     const d = await loadDetail(t);
     if(cur !== t) return;
     note = d.note; meta = d.meta; setCosts(t, d.rows);
     saveTripCache(t.id, { note, meta, company: note && note.company, costs: d.rows });
     renderInfo(); renderDocs(); buildBillTo(); renderCosts();
-    if(cur === t) await downloadFiles(t);
+    if(withFiles && cur === t) await downloadFiles(t);
   }catch(e){ if(e instanceof NeedLogin){ renderDl(); } }
 }
 function showTab(t){
@@ -365,6 +366,7 @@ function renderDl(){
 }
 function renderPlan(keepScroll){
   if(!cur) return;
+  const lays = window.HanFlight ? HanFlight.layovers(cur.raw.events || []) : new Map();
   const days = planDays(cur), total = days.reduce((n,d) => n + d.items.length, 0), today = ymd(new Date()), al = alarms();
   $('planSub').textContent = days.length ? `${days.length}일 · ${total}건` : 'ERP에 등록된 일정이 아직 없어요.';
   renderDl();
@@ -376,17 +378,55 @@ function renderPlan(keepScroll){
         const files = (e.attachments || []).map(n => { const fk = `${mid}/${n}`, got = gotKeys.has(fk);
           return `<a class="file ${got ? '' : 'none'}" href="#" data-fk="${esc(fk)}" data-name="${esc(n)}" data-mail="${esc(e.mailUrl || '')}">${got ? '<span class="got">⬇</span> ' : ''}${esc(n)}</a>`; }).join('');
         const mail = e.mailUrl ? `<a class="file" href="${esc(e.mailUrl)}" target="_blank" rel="noopener">원문 메일</a>` : '';
-        return `<div class="cell ev"><span class="time">${esc(e.time || '')}</span><div class="body">
-          <div class="t">${esc(e.title)}${e.hint ? ` <span class="pill acc" style="font-size:12px">${esc(e.hint)}</span>` : ''}</div>
-          ${e.detail ? `<div class="m">${linkify(e.detail)}</div>` : ''}
+        const ly = lays.get(e), idx = (cur.raw.events || []).indexOf(e);
+        return `<div class="sw"><button class="delx" data-i="${idx}">삭제</button><div class="cell ev" data-i="${idx}"><span class="time">${esc(e.time || '')}</span><div class="body">
+          <div class="t">${esc(e.title)}${e.via ? '<span class="etag via">경유편</span>' : ''}${e.src === 'app' ? '<span class="etag app">앱에서 추가</span>' : ''}${e.hint ? ` <span class="pill acc" style="font-size:12px">${esc(e.hint)}</span>` : ''}</div>
+          ${e.detail || ly ? `<div class="m">${e.detail ? linkify(e.detail) : ''}${ly ? `${e.detail ? ' · ' : ''}<span class="lay">환승 대기 ${esc(ly.text)}${ly.move ? ' · ' + esc(ly.move) : ''}</span>` : ''}</div>` : ''}
           ${a ? `<div class="alm-when">⏰ ${esc(a)}</div>` : ''}
           ${files || mail ? `<div class="files">${files}${mail}</div>` : ''}
-        </div>${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div>`; }).join('')}</div>`}`;
+        </div>${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
   }).join('');
   document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
   document.querySelectorAll('#days .file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name, f.dataset.mail); });
+  bindSwipe('#days', i => askDelEvent(+i), i => editEvent(+i));
 }
+
+/* 일정 추가 · 수정 · 삭제 (ERP events 에 저장) */
+const evMatch = e => ({ date: e.date, time: e.time || '', title: e.title });
+function evForm(e){
+  return `<div class="group frm"><div class="cell"><span class="body">날짜</span><input id="evD" type="date" value="${esc(e.date || cur.start || '')}"></div>
+    <div class="cell"><span class="body">시간</span><input id="evT" type="time" value="${esc(e.time || '')}"></div>
+    <div class="cell"><input id="evTi" placeholder="제목 (예: 출발 · 6E6673 · DEL → PNQ)" value="${esc(e.title || '')}"></div>
+    <div class="cell"><input id="evM" placeholder="메모 (장소 · 링크)" value="${esc(e.detail || '')}"></div></div>`;
+}
+function readForm(){ return { date: $('evD').value, time: $('evT').value, title: $('evTi').value.trim(), detail: $('evM').value.trim() }; }
+function saveEventOp(action, match, ev){
+  const evs = cur.raw.events = cur.raw.events || [];
+  if(action === 'add') evs.push(ev);
+  else { const i = evs.findIndex(x => x.date === match.date && (x.time || '') === match.time && x.title === match.title); if(i >= 0){ if(action === 'del') evs.splice(i, 1); else Object.assign(evs[i], ev); } }
+  enqueue({ type: 'event', tripId: cur.id, action, match, ev });
+  const c = store.json('han-trips', null); if(c){ const t = c.trips.find(x => x.id === cur.id); if(t){ t.raw.events = evs; store.put('han-trips', c); } }
+  renderPlan(true);
+}
+function editEvent(i){
+  const e = (cur.raw.events || [])[i]; if(!e) return;
+  openSheet('일정 수정', evForm(e) + (e.mailUrl ? '<div class="gfoot">메일에서 온 일정이에요. 고쳐도 메일 링크와 PDF는 그대로 남아요.</div>' : '') + '<button class="pbtn" id="evSave">저장</button>');
+  $('evSave').onclick = () => { const f = readForm(); if(!f.date || !f.title){ toast('날짜와 제목은 꼭 넣어 주세요'); return; }
+    const m = evMatch(e), al = alarms()[evKey(cur, e)];
+    saveEventOp('edit', m, f); closeSheet(); if(al && f.time !== m.time) toast('시간이 바뀌었어요 · 알람을 다시 만들어 주세요'); };
+}
+function askDelEvent(i){
+  const e = (cur.raw.events || [])[i]; if(!e) return;
+  openSheet('일정 삭제', `<div class="note warn" style="margin:0 0 12px">${esc(e.date)} ${esc(e.time || '')} · ${esc(e.title)}<br>${e.mailUrl ? '메일에서 온 일정이에요. ' : ''}지우면 PC(ERP)에서도 사라져요.</div><button class="pbtn" id="evDel" style="background:#ff3b30">삭제</button>`);
+  $('evDel').onclick = () => { saveEventOp('del', evMatch(e), null); closeSheet(); };
+}
+$('evAddBtn').onclick = () => {
+  if(!cur) return;
+  openSheet('일정 추가', evForm({}) + '<div class="gfoot">ERP에 저장되어 PC에도 보여요. 인터넷이 없으면 연결될 때 저장해요.</div><button class="pbtn" id="evSave">추가</button>');
+  $('evSave').onclick = () => { const f = readForm(); if(!f.date || !f.title){ toast('날짜와 제목은 꼭 넣어 주세요'); return; }
+    saveEventOp('add', null, Object.assign(f, { src: 'app' })); closeSheet(); };
+};
 function linkify(s){ return esc(s).replace(/https?:\/\/[^\s<]+/g, u => `<a class="tel" href="${u}" target="_blank" rel="noopener">지도 ↗</a>`); }
 async function openFile(fk, name, mail){
   const blob = await fget(fk);
@@ -537,18 +577,22 @@ function renderCosts(){
 }
 
 /* 경비 삭제: 왼쪽으로 밀기 */
-function closeSwipes(except){ document.querySelectorAll('#costs .sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
-function swipeInit(){
-  document.querySelectorAll('#costs .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = '';
+function closeSwipes(except){ document.querySelectorAll('.sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
+function swipeInit(){ bindSwipe('#costs', null, null); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); }
+function bindSwipe(root, onDel, onTap){
+  document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = '';
     f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -84 : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
     f.onpointermove = e => { if(x0 == null) return; const ddx = e.clientX - x0, ddy = e.clientY - y0;
       if(!lock){ if(Math.abs(ddx) < 6 && Math.abs(ddy) < 6) return; lock = Math.abs(ddx) > Math.abs(ddy) ? 'x' : 'y'; }
       if(lock !== 'x') return; dx = Math.min(0, Math.max(-84, ddx + (f.dataset.o ? -84 : 0))); f.style.transform = `translateX(${dx}px)`; };
-    f.onpointerup = f.onpointercancel = () => { if(x0 == null) return; x0 = null; f.style.transition = ''; if(lock !== 'x') return; const o = dx < -40; f.style.transform = o ? 'translateX(-84px)' : ''; f.dataset.o = o ? '1' : ''; };
+    f.onpointerup = e => { if(x0 == null) return; x0 = null; f.style.transition = '';
+      if(!lock){ if(onTap && !f.dataset.o && !e.target.closest('a,button')) onTap(f.dataset.i); return; }
+      if(lock !== 'x') return; const o = dx < -40; f.style.transform = o ? 'translateX(-84px)' : ''; f.dataset.o = o ? '1' : ''; };
+    f.onpointercancel = () => { x0 = null; f.style.transition = ''; f.style.transform = f.dataset.o ? 'translateX(-84px)' : ''; };
   });
-  document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q));
+  if(onDel) document.querySelectorAll(root + ' .delx').forEach(b => b.onclick = () => onDel(b.dataset.i));
 }
-document.addEventListener('pointerdown', e => { if(e.target.closest('.delx')) return; closeSwipes(e.target.closest('#costs .sw>.cell')); }, true);
+document.addEventListener('pointerdown', e => { if(e.target.closest('.delx')) return; closeSwipes(e.target.closest('.sw>.cell')); }, true);
 function askDelCost(at, qid){
   const r = costs.find(x => qid ? x.qid === qid : String(x.at) === at); if(!r) return;
   if(!r.pending && !(navigator.onLine && token())){ closeSwipes(); toast('인터넷이 연결되어 있을 때 지울 수 있어요'); return; }
@@ -644,12 +688,90 @@ async function sync(manual){
   if(syncing) return; syncing = true; lastErr = ''; renderStatus();
   try{
     trips = await loadTrips(); await flush();
-    if(cur){ const t = trips.find(x => x.id === cur.id); if(t){ cur = t; renderInfo(); renderPlan(true); renderDocs(); loadTripDetail(t); } }
+    if(cur){ const t = trips.find(x => x.id === cur.id); if(t){ cur = t; renderInfo(); renderPlan(true); renderDocs(); } }
     else renderList();
     if(manual) toast('최신으로 맞췄어요');
   }catch(e){ if(!(e instanceof NeedLogin)) lastErr = '불러오지 못했어요 (' + e.message + ')'; }
   finally{ syncing = false; cur ? null : renderList(); renderStatus(); }
 }
+
+
+/* ---------- 가져오기: 누를 때만 새로 받기 + 예약 메일 · 빠진 경유편 ---------- */
+let pdfjsP = null;
+function pdfjs(){ return pdfjsP || (pdfjsP = import('./lib/pdf.min.mjs').then(m => { m.GlobalWorkerOptions.workerSrc = new URL('lib/pdf.worker.min.mjs', location.href).href; return m; })); }
+async function pdfText(blob){
+  const lib = await pdfjs(), doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise, out = [];
+  for(let p = 1; p <= doc.numPages; p++){
+    const tc = await (await doc.getPage(p)).getTextContent(); let y = null, line = '';
+    tc.items.forEach(it => { const yy = Math.round(it.transform[5]); if(y !== null && Math.abs(yy - y) > 2){ out.push(line); line = ''; } line += (line ? ' ' : '') + it.str; y = yy; });
+    out.push(line);
+  }
+  return out.map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+}
+const TICKET = /항공권|e-?ticket|itinerary|여정/i;
+const td0 = () => ymd(new Date());
+const activeTrips = () => trips.filter(t => !t.end || t.end >= td0());
+function tripForDate(d){ const day = 864e5, x = pD(d); return activeTrips().find(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
+function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)))); }
+let fetching = false;
+async function fetchAll(){
+  if(!token()){ login(); return; }
+  if(fetching) return; fetching = true; $('fetchBtn').classList.add('busy');
+  const steps = ['ERP 출장 · 일정', '경비 · 프로젝트 노트 · PDF', '빠진 경유편', '새 예약 메일'];
+  const prog = i => openSheet('가져오기', `<div class="group">${steps.map((x, k) => `<div class="cell"><span class="body">${x}</span><span>${k < i ? '✓' : k === i ? '<span class="spin"></span>' : ''}</span></div>`).join('')}</div>`);
+  const cands = []; let mailErr = '';
+  try{
+    prog(0); await sync(false);
+    prog(1);
+    for(const t of activeTrips()){
+      try{ const d = await loadDetail(t); saveTripCache(t.id, { note: d.note, meta: d.meta, company: d.note && d.note.company, costs: d.rows });
+        if(cur && cur.id === t.id){ note = d.note; meta = d.meta; setCosts(t, d.rows); renderInfo(); renderDocs(); buildBillTo(); renderCosts(); } }catch(e){ if(e instanceof NeedLogin) throw e; }
+      await downloadFiles(t, true);
+    }
+    gotKeys = new Set(await fkeys());
+    prog(2);
+    const seen = new Set(), push = (e, src) => { const t = tripForDate(e.date); if(!t || hasEvent(t, e)) return; const k = `${t.id}|${e.date}|${e.time}|${e.flight}`; if(seen.has(k)) return; seen.add(k); cands.push({ t, e, src }); };
+    for(const t of activeTrips()){
+      const done = new Set();
+      for(const ev of (t.raw.events || [])){
+        const mid = mailIdOf(ev.mailUrl); if(!mid) continue;
+        for(const n of (ev.attachments || []).filter(n => TICKET.test(n))){
+          const k = `${mid}/${n}`; if(done.has(k)) continue; done.add(k);
+          const blob = await fget(k); if(!blob) continue;
+          try{ HanFlight.legEvents(HanFlight.parseFlights(await pdfText(blob)), { mailUrl: ev.mailUrl, booking: ev.booking, attachments: ev.attachments }).forEach(e => push(Object.assign(e, { via: true }), 'via')); }catch(e){}
+        }
+      }
+    }
+    prog(3);
+    const me = await myEmail(), since = +store.get('han-mailscan') || Math.floor(Date.now() / 1000) - 30 * 86400;
+    try{
+      const r = await rpc('mailScan', { after: since, max: 20 });
+      for(const m of (r.messages || [])){
+        const url = `https://mail.google.com/mail/?authuser=${encodeURIComponent(me)}#all/${m.id}`;
+        let parsed = HanFlight.parseFlights(m.body || '');
+        const pdfs = (m.atts || []).filter(n => TICKET.test(n));
+        if(!parsed.legs.length) for(const n of pdfs){ try{ const d = await rpc('file', { id: m.id, name: n }); const blob = new Blob([b64(d.data)], { type: 'application/pdf' }); await fput(`${m.id}/${n}`, blob); parsed = HanFlight.parseFlights(await pdfText(blob)); if(parsed.legs.length) break; }catch(e){} }
+        HanFlight.legEvents(parsed, { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
+      }
+      store.set('han-mailscan', String(r.now || Math.floor(Date.now() / 1000)));
+    }catch(e){ if(e instanceof NeedLogin) throw e; mailErr = e.message; }
+    showCands(cands, mailErr);
+  }catch(e){ closeSheet(); if(!(e instanceof NeedLogin)) toast('가져오지 못했어요 (' + e.message + ')'); }
+  finally{ fetching = false; $('fetchBtn').classList.remove('busy'); renderStatus(); }
+}
+function showCands(cands, mailErr){
+  if(!cands.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); return; }
+  const groups = [['via', '빠진 경유편'], ['new', '새 예약 메일']];
+  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 아래 일정 후보를 골라 추가하세요.</div>` + groups.map(([k, lab]) => { const L = cands.filter(c => c.src === k); return L.length ? `<div class="ghead">${lab} · ${L.length}</div><div class="group">${L.map(c => `<label class="cell cand"><input type="checkbox" data-i="${cands.indexOf(c)}" checked><div class="body"><div class="t" style="font-size:15px">${fD(pD(c.e.date))} ${esc(c.e.time)} · ${esc(c.e.title)}</div><div class="m">${esc(c.t.code)} · ${esc(c.e.detail || '')}</div></div></label>`).join('')}</div>` : ''; }).join('')
+    + `<button class="pbtn" id="candGo">선택한 일정 추가</button>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  $('candGo').onclick = () => {
+    const keep = cur;
+    document.querySelectorAll('.cand input:checked').forEach(c => { const x = cands[+c.dataset.i], ev = Object.assign({}, x.e); delete ev.leg;
+      cur = x.t; saveEventOp('add', null, ev); });
+    cur = keep; closeSheet(); if(cur) renderPlan(true); toast('일정을 추가했어요');
+  };
+}
+$('fetchBtn').onclick = fetchAll;
 
 /* ---------- 시작 ---------- */
 takeConnectLink();
@@ -657,7 +779,7 @@ applyTheme();
 const cached = store.json('han-trips', null);
 trips = cached ? cached.trips : [];
 showList();
-if(token()) sync(false);
+if(token() && !cached) sync(false);
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && token()) { flush(); } });
 
 // 업데이트 확인: 새로고침하면 새 버전을 받음

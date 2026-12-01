@@ -18,7 +18,7 @@
 <div class="nav" id="nav">
   <div class="left" id="navLeft" style="display:none"><button class="back" id="backBtn" aria-label="출장 목록"><svg viewBox="0 0 13 21" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2 2.5 10.5l8 8.5"/></svg>출장</button></div>
   <span class="small" id="smallTitle">출장</span>
-  <div class="right"><button class="navbtn" id="setBtn" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button></div>
+  <div class="right"><button class="navbtn fetchb" id="fetchBtn" aria-label="가져오기">↻ 가져오기</button><button class="navbtn" id="setBtn" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button></div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -46,6 +46,8 @@
     <p class="lsub" id="planSub"></p>
     <div id="dlBox"></div>
     <div id="days"></div>
+    <button class="addev" id="evAddBtn">＋ 일정 추가</button>
+    <div class="gfoot">일정을 누르면 수정 · 왼쪽으로 밀면 삭제 · 새 내용은 ↻ 가져오기를 누를 때만 받아요.</div>
   </section>
 
   <section class="tab" id="t-docs" data-title="문서 · 사진">
@@ -108,6 +110,7 @@
 </div>
 
 <script src="config.js"></script>
+<script src="flight.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
