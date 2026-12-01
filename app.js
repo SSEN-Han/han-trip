@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -103,7 +103,7 @@ function parseNote(values){
 /* ---------- 데이터: 출장 상세 (노트 · 경비 내역서, 한 번에) ---------- */
 function expRows(v, first){
   const rows = [];
-  (v || []).forEach((r, i) => { const g = k => String(r[k] ?? '').trim(); if(g(0) || g(4) || g(12) || g(23)) rows.push({ at: first + i, a: g(0), e: g(4), i: g(8), m: g(12), u: g(20), x: g(23), ab: g(27) }); });
+  (v || []).forEach((r, i) => { const g = k => String(r[k] ?? '').trim(); if(g(0) || g(4) || g(12) || g(23)) rows.push({ at: first + i, a: g(0), e: g(4), i: g(8), m: g(12), u: g(20), x: g(23), ab: g(27), k: g(32) }); });
   return rows;
 }
 async function loadDetail(t){
@@ -505,8 +505,12 @@ function renderCosts(){
   $('costs').innerHTML = list.length ? list.map(r => `<div class="cell"><div class="body"><div class="t">${esc(r.m)}</div>
       <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}</div></div>
       <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
-  const sum = {}; costs.forEach(r => { const n = Number(String(r.x).replace(/,/g,'')); if(!isNaN(n)) sum[r.u] = (sum[r.u] || 0) + n; });
-  $('tot').innerHTML = Object.entries(sum).map(([c,v]) => `<span class="pill">${esc(c)} ${fmtAmt(v, c)}</span>`).join('');
+  const num = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n; };
+  const sum = {}; let krw = 0;
+  costs.forEach(r => { const n = num(r.x); if(r.u) sum[r.u] = (sum[r.u] || 0) + n; krw += r.k ? num(r.k) : (r.u === 'KRW' ? n : 0); });
+  const order = ['KRW','EUR','USD','JPY'], curList = Object.keys(sum).sort((a,b) => (order.indexOf(a) + 1 || 9) - (order.indexOf(b) + 1 || 9));
+  $('sumBox').innerHTML = costs.length ? `<div class="cell" style="display:block"><div class="sumrow"><span class="t">원화 환산 <span class="hint">대략</span></span><span class="amt">₩${Math.round(krw).toLocaleString('ko-KR')}</span></div>
+    <div class="m curs">${curList.map(c => `<span>${esc(c)} ${fmtAmt(sum[c], c)}</span>`).join('')}</div></div>` : '<div class="empty">아직 기록된 경비가 없어요.</div>';
 }
 
 /* ---------- 시트(아래에서 올라오는 창) · 설정 ---------- */
