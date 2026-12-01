@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -159,6 +159,10 @@ function idb(){ return dbp || (dbp = new Promise((ok, no) => { const r = indexed
 async function fget(k){ const d = await idb(); return new Promise(ok => { const r = d.transaction('f').objectStore('f').get(k); r.onsuccess = () => ok(r.result || null); r.onerror = () => ok(null); }); }
 async function fput(k, v){ const d = await idb(); return new Promise(ok => { const t = d.transaction('f', 'readwrite'); t.objectStore('f').put(v, k); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
 async function fkeys(){ const d = await idb(); return new Promise(ok => { const r = d.transaction('f').objectStore('f').getAllKeys(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); }); }
+async function fsizes(){ const d = await idb(); return new Promise(ok => { const out = {}; const r = d.transaction('f').objectStore('f').openCursor();
+  r.onsuccess = () => { const c = r.result; if(c){ out[c.key] = (c.value && c.value.size) || 0; c.continue(); } else ok(out); }; r.onerror = () => ok(out); }); }
+async function fdel(keys){ const d = await idb(); return new Promise(ok => { const t = d.transaction('f', 'readwrite'), st = t.objectStore('f'); keys.forEach(k => st.delete(k)); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
+async function fclear(){ const d = await idb(); return new Promise(ok => { const t = d.transaction('f', 'readwrite'); t.objectStore('f').clear(); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
 const mailIdOf = url => (String(url || '').match(/#[^/]*\/([0-9a-f]{10,})/i) || [])[1] || '';
 const mailUserOf = url => decodeURIComponent((String(url || '').match(/authuser=([^#&]+)/) || [])[1] || '');
 function tripFiles(t){
@@ -211,6 +215,9 @@ function renderStatus(){
   if($('reLogin')) $('reLogin').onclick = login;
   if($('reSync')) $('reSync').onclick = () => sync(true);
 }
+const myName = () => (store.get('han-myname') || '').trim();
+const who = () => myName() ? (store.get('han-who') || 'mine') : 'all';
+const isMine = t => { const n = myName(); return !!n && String(t.traveler || '').replace(/\s/g,'').startsWith(n.replace(/\s/g,'')); };
 function tripState(t){ const td = ymd(new Date()); return t.end && t.end < td ? 'past' : (t.start && t.start <= td ? 'now' : 'soon'); }
 function renderList(){
   renderStatus();
@@ -220,17 +227,23 @@ function renderList(){
     if($('loginBtn')) $('loginBtn').onclick = login;
     return;
   }
-  const g = { now: [], soon: [], past: [] }; trips.forEach(t => g[tripState(t)].push(t));
+  const w = who(), shown = w === 'mine' ? trips.filter(isMine) : trips, hidden = trips.length - shown.length;
+  const g = { now: [], soon: [], past: [] }; shown.forEach(t => g[tripState(t)].push(t));
   g.now.sort((a,b) => a.start.localeCompare(b.start)); g.soon.sort((a,b) => a.start.localeCompare(b.start)); g.past.sort((a,b) => b.start.localeCompare(a.start));
   const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장' };
-  $('tripList').innerHTML = ['now','soon','past'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
+  const seg = `<div class="seg" id="whoSeg" style="margin-top:8px"><button data-w="mine" class="${w === 'mine' ? 'on' : ''}">내 출장</button><button data-w="all" class="${w === 'all' ? 'on' : ''}">전체</button></div>`;
+  $('tripList').innerHTML = seg + (shown.length ? '' : `<div class="ghead">출장</div><div class="group"><div class="empty">${myName() ? `출장자가 "${esc(myName())}"인 출장이 없어요.` : ''}</div></div>`) + ['now','soon','past'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
     const co = tripCache(t.id).company || '';
     const per = t.start ? (() => { const a = pD(t.start), b = pD(t.end || t.start), n = Math.round((b - a) / 864e5) + 1; return `${fD(a)} ~ ${fD(b)} · ${n-1}박 ${n}일`; })() : '날짜 미정';
     const p = t.raw.prep || {}, its = todoItems(t), done = its.filter(x => x.done).length;
     return `<div class="cell press trow" data-id="${esc(t.id)}"><div class="body"><div class="t">${esc(t.code)} · ${esc(t.kind)}</div>
       <div class="m">${[co, t.traveler].filter(Boolean).map(esc).join(' · ')}</div><div class="m">${per}${k !== 'past' && its.length ? ` · 할 일 ${done}/${its.length}` : ''}</div></div>
-      ${k === 'now' ? '<span class="badge">진행 중</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('');
+      ${k === 'now' ? '<span class="badge">진행 중</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('')
+    + (w === 'mine' && hidden ? `<div class="gfoot">다른 사람 출장 ${hidden}건은 "전체"에서 볼 수 있어요.</div>` : '');
   document.querySelectorAll('.trow').forEach(r => r.onclick = () => openTrip(r.dataset.id));
+  document.querySelectorAll('#whoSeg button').forEach(b => b.onclick = () => {
+    if(b.dataset.w === 'mine' && !myName()){ toast('설정에서 내 이름을 먼저 넣어 주세요'); $('setBtn').onclick(); return; }
+    store.set('han-who', b.dataset.w); renderList(); });
 }
 function showList(){
   cur = null; document.body.classList.add('listmode'); $('v-list').classList.add('on'); $('v-trip').classList.remove('on');
@@ -285,7 +298,7 @@ function renderInfo(){
     <div class="wide"><div><div class="k">기간</div><div class="v">${a ? `${fD(a)} ~ ${fD(b)}` : '미정'}</div></div>${n ? `<span class="pill">${n-1}박 ${n}일</span>` : ''}</div>
     <div><div class="k">출장자</div><div class="v">${esc(t.traveler || '-')}</div></div>
     <div><div class="k">검사원</div><div class="v">${esc(t.inspector || '-')}</div></div>
-    ${t.phone ? `<div class="wide" style="display:block"><div class="k">검사원 연락처</div><div class="v"><a class="tel" href="tel:${esc(t.phone.replace(/-/g,''))}">${esc(t.phone)}</a></div></div>` : ''}`;
+`;
   const its = todoItems(t), open = its.filter(x => !x.done), done = its.filter(x => x.done), pend = queue().some(x => x.type === 'todo' && x.tripId === t.id);
   $('todoHead').textContent = `출장 전 해야 할 일 · ${done.length}/${its.length}`;
   const label = x => x.steps && x.steps.length ? `<span class="chain">${x.steps.map(s => `<span>${esc(s)}</span>`).join('→')}</span>` : esc(x.text);
@@ -503,7 +516,16 @@ $('scrim').onclick = closeSheet; $('sheetDone').onclick = closeSheet;
 document.addEventListener('keydown', e => { if(e.key === 'Escape') closeSheet(); });
 $('setBtn').onclick = () => {
   const qu = queue();
-  openSheet('설정', `<div class="ghead">화면 테마</div>
+  openSheet('설정', `<div class="ghead">내 이름</div>
+    <div class="group"><label class="cell"><span class="lab">이름</span><input id="myName" placeholder="예: 한병웅" value="${esc(myName())}"></label></div>
+    <div class="gfoot">"내 출장"은 출장자가 이 이름인 출장만 보여요.</div>
+    <div class="ghead"><span>저장 공간 · <b id="stTot" style="color:var(--ink)">계산 중</b></span></div>
+    <div class="stbar" id="stBar"></div><div class="legend" id="stLeg"></div>
+    <div class="ghead">출장별 PDF</div><div class="group" id="stList"><div class="empty">계산 중…</div></div>
+    <div id="stConf"></div>
+    <div class="gfoot">지운 PDF는 그 출장을 다시 열면 다시 받아요. 출장 기록(시트)은 지워지지 않아요.</div>
+    <div class="group" style="margin-top:16px"><div class="cell press" id="delAll" style="color:var(--danger)">모든 PDF 지우기</div></div>
+    <div class="ghead">화면 테마</div>
     <div class="seg"><button data-mode="system">시스템 설정</button><button data-mode="light">라이트</button><button data-mode="dark">다크</button></div>
     <div class="gfoot">처음에는 시스템 설정을 따라요.</div>
     <div class="ghead">연결</div>
@@ -511,8 +533,10 @@ $('setBtn').onclick = () => {
       <div class="cell"><span class="lab">대기</span><span class="val">${qu.length}건</span></div>
       ${qu.some(x => x.error) ? '<div class="cell press" id="dropErr" style="color:var(--danger)">오류 난 변경 지우기</div>' : ''}
       <div class="cell press" id="relog" style="color:var(--primary)">${token() ? '연결 정보 바꾸기' : '연결하기'}</div></div>
-    <div class="ver">출장 v${APP_VERSION} · 새로고침하면 새 버전을 확인해요</div>`);
+    <div class="ver">SSEN출장 v${APP_VERSION} · 새로고침하면 새 버전을 확인해요</div>`);
   document.querySelectorAll('#sheetBody [data-mode]').forEach(b => b.onclick = () => { store.set('han-theme', b.dataset.mode); applyTheme(); });
+  $('myName').addEventListener('change', () => { store.set('han-myname', $('myName').value.trim()); if(!cur) renderList(); });
+  renderStorage();
   $('relog').onclick = () => openConnect();
   if($('dropErr')) $('dropErr').onclick = () => { saveQueue(queue().filter(x => !x.error)); closeSheet(); renderStatus(); };
   applyTheme();
@@ -529,6 +553,40 @@ function openConnect(){
     if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
     store.put('han-conn', { url, key }); closeSheet(); sync(true);
   };
+}
+
+const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(1) + 'MB' : b >= 1024 ? Math.round(b / 1024) + 'KB' : b + 'B';
+let stAsk = null;
+async function renderStorage(){
+  if(!$('stList')) return;
+  const sizes = await fsizes(), keys = Object.keys(sizes);
+  let data = 0; try{ for(let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); data += (k.length + (localStorage.getItem(k) || '').length) * 2; } }catch(e){}
+  const pdf = keys.reduce((a, k) => a + sizes[k], 0);
+  let total = pdf + data; try{ const e = await navigator.storage.estimate(); if(e && e.usage > total) total = e.usage; }catch(e){}
+  const shell = Math.max(total - pdf - data, 0);
+  $('stTot').textContent = fmtSize(total);
+  const pc = v => total ? (v / total * 100) + '%' : '0';
+  $('stBar').innerHTML = `<i style="width:${pc(pdf)};background:var(--primary)"></i><i style="width:${pc(data)};background:var(--accent)"></i><i style="width:${pc(shell)};background:var(--ink-faint)"></i>`;
+  $('stLeg').innerHTML = `<span><b style="background:var(--primary)"></b>PDF ${fmtSize(pdf)}</span><span><b style="background:var(--accent)"></b>출장 기록 ${fmtSize(data)}</span><span><b style="background:var(--ink-faint)"></b>앱 ${fmtSize(shell)}</span>`;
+  const used = new Set(), rows = trips.map(t => { const ks = tripFiles(t).map(f => f.key).filter(k => k in sizes); ks.forEach(k => used.add(k)); return { t, ks, size: ks.reduce((a, k) => a + sizes[k], 0) }; })
+    .filter(r => r.ks.length).sort((a, b) => b.size - a.size);
+  const orphan = keys.filter(k => !used.has(k));
+  if(orphan.length) rows.push({ t: { id: '__old', code: '목록에 없는 출장' }, ks: orphan, size: orphan.reduce((a, k) => a + sizes[k], 0) });
+  const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장' };
+  $('stList').innerHTML = rows.length ? rows.map(r => `<div class="cell"><div class="body"><div class="t">${esc(r.t.code)}</div><div class="m">${r.t.id === '__old' ? '' : lab[tripState(r.t)] + ' · '}PDF ${r.ks.length}개</div></div>
+      <span class="size">${fmtSize(r.size)}</span><button class="delbtn" data-id="${esc(r.t.id)}">지우기</button></div>`).join('')
+    : '<div class="empty">받아 둔 PDF가 없어요.</div>';
+  document.querySelectorAll('#stList .delbtn').forEach(b => b.onclick = () => { const r = rows.find(x => x.t.id === b.dataset.id); stAsk = r; stConfirm(); });
+  $('delAll').onclick = () => { stAsk = { all: true, size: pdf, ks: keys }; stConfirm(); };
+  stConfirm();
+}
+function stConfirm(){
+  const a = stAsk;
+  $('stConf').innerHTML = a ? `<div class="confirm">${a.all ? '모든 출장의 PDF' : esc(a.t.code) + '의 PDF ' + a.ks.length + '개'}(${fmtSize(a.size)})를 이 폰에서 지울까요?
+    <button id="stYes" style="background:var(--danger);color:#fff">지우기</button><button id="stNo" style="background:var(--surface);color:var(--ink)">취소</button></div>` : '';
+  if(!a) return;
+  $('stNo').onclick = () => { stAsk = null; stConfirm(); };
+  $('stYes').onclick = async () => { if(a.all) await fclear(); else await fdel(a.ks); gotKeys = new Set(await fkeys()); stAsk = null; toast('지웠어요'); renderStorage(); if(cur) renderPlan(true); };
 }
 
 /* ---------- 맞추기 ---------- */
