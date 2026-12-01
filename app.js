@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.5';
+const APP_VERSION = '1.2.6';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
