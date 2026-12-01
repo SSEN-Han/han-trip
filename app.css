@@ -203,3 +203,10 @@ textarea::placeholder,.cell input::placeholder{color:var(--ink-faint)}
 .etag.via{background:rgba(255,149,0,.15);color:#ff9500}.etag.app{background:rgba(52,199,89,.15);color:#34c759}
 .frm .cell input{text-align:left}
 .cand{display:flex;gap:12px;align-items:center}.cand input{width:22px;height:22px;flex:none;accent-color:var(--primary)}
+
+.bigbtn{width:34px;height:34px;border-radius:50%;border:0;background:var(--surface-2);flex:none;margin-right:6px;font-size:15px;align-self:flex-start}
+.bigview{position:fixed;inset:0;background:#000;color:#fff;z-index:100;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 24px) 22px calc(env(safe-area-inset-bottom) + 24px)}
+.bigview .nm{font-size:22px;color:#aaa;margin-bottom:14px}.bigview .ad{font-size:40px;font-weight:700;line-height:1.25;flex:1;word-break:keep-all;overflow-wrap:anywhere;overflow:auto}
+.bigview .tl{font-size:28px;margin:10px 0 18px}.bigview .bt{display:flex;gap:10px}
+.bigview .bt button{flex:1;border:0;border-radius:12px;padding:15px;font-size:17px;background:#222;color:#fff}.bigview .bt .x{background:#0a84ff}
+@media (orientation:landscape){.bigview .ad{font-size:52px}}

@@ -367,6 +367,7 @@ function renderDl(){
 function renderPlan(keepScroll){
   if(!cur) return;
   const lays = window.HanFlight ? HanFlight.layovers(cur.raw.events || []) : new Map();
+  const shownMail = new Set();
   const days = planDays(cur), total = days.reduce((n,d) => n + d.items.length, 0), today = ymd(new Date()), al = alarms();
   $('planSub').textContent = days.length ? `${days.length}일 · ${total}건` : 'ERP에 등록된 일정이 아직 없어요.';
   renderDl();
@@ -375,21 +376,51 @@ function renderPlan(keepScroll){
     return `<div class="ghead dayh ${closed ? 'closed' : ''}" data-d="${esc(day.d)}"><span>${day.d === today ? '<b class="today">오늘 · </b>' : ''}${fD(pD(day.d))} · ${day.items.length}건</span><span class="chev">›</span></div>
       ${closed ? '' : `<div class="group">${day.items.map(e => {
         const k = evKey(cur, e), a = al[k], mid = mailIdOf(e.mailUrl);
-        const files = (e.attachments || []).map(n => { const fk = `${mid}/${n}`, got = gotKeys.has(fk);
+        const firstOfMail = !mid || !shownMail.has(mid); if(mid) shownMail.add(mid);
+        const files = (firstOfMail ? (e.attachments || []) : []).map(n => { const fk = `${mid}/${n}`, got = gotKeys.has(fk);
           return `<a class="file ${got ? '' : 'none'}" href="#" data-fk="${esc(fk)}" data-name="${esc(n)}" data-mail="${esc(e.mailUrl || '')}">${got ? '<span class="got">⬇</span> ' : ''}${esc(n)}</a>`; }).join('');
-        const mail = e.mailUrl ? `<a class="file" href="${esc(e.mailUrl)}" target="_blank" rel="noopener">원문 메일</a>` : '';
+        const mail = e.mailUrl && firstOfMail ? `<a class="file" href="${esc(e.mailUrl)}" target="_blank" rel="noopener">원문 메일</a>` : '';
         const ly = lays.get(e), idx = (cur.raw.events || []).indexOf(e);
         return `<div class="sw"><button class="delx" data-i="${idx}">삭제</button><div class="cell ev" data-i="${idx}"><span class="time">${esc(e.time || '')}</span><div class="body">
           <div class="t">${esc(e.title)}${e.via ? '<span class="etag via">경유편</span>' : ''}${e.src === 'app' ? '<span class="etag app">앱에서 추가</span>' : ''}${e.hint ? ` <span class="pill acc" style="font-size:12px">${esc(e.hint)}</span>` : ''}</div>
           ${e.detail || ly ? `<div class="m">${e.detail ? linkify(e.detail) : ''}${ly ? `${e.detail ? ' · ' : ''}<span class="lay">환승 대기 ${esc(ly.text)}${ly.move ? ' · ' + esc(ly.move) : ''}</span>` : ''}</div>` : ''}
           ${a ? `<div class="alm-when">⏰ ${esc(a)}</div>` : ''}
           ${files || mail ? `<div class="files">${files}${mail}</div>` : ''}
-        </div>${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
+        </div>${addrOf(e) ? `<button class="bigbtn" aria-label="주소 크게" data-i="${idx}">🔍</button>` : ''}${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
   }).join('');
   document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
   document.querySelectorAll('#days .file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name, f.dataset.mail); });
   bindSwipe('#days', i => askDelEvent(+i), i => editEvent(+i));
+  document.querySelectorAll('#days .bigbtn').forEach(b => b.onclick = ev => { ev.stopPropagation(); showBig(cur.raw.events[+b.dataset.i]); });
+}
+
+/* 주소 크게 보기 (택시 · 우버 기사에게 보여 주기) */
+const FLIGHT = /^(출국|출발|도착|귀국)\s*·\s*[A-Z0-9]{2}\d/;
+function addrOf(e){
+  if(!e || !e.detail || FLIGHT.test(e.title)) return null;
+  let d = String(e.detail).replace(/https?:\/\/\S+/g, '').trim();
+  const telM = d.match(/\+?\d[\d\s-]{7,}\d/), tel = telM && /\d{3}/.test(telM[0]) && /[+-]|\s/.test(telM[0]) ? telM[0].trim() : '';
+  if(tel) d = d.replace(telM[0], ' ');
+  const seg = d.split(/\s*·\s*/).map(x => x.trim()).filter(Boolean).filter(x => !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}/.test(x) && !/예약번호|PNR/.test(x));
+  const k = seg.findIndex(x => /\d/.test(x) && /[A-Za-z가-힣]/.test(x) && (x.includes(',') || x.length >= 15));
+  if(k < 0) return null;
+  const a = seg[k].replace(/\s{2,}/g, ' ').replace(/[\s,]+$/, '');
+  const n = k > 0 ? seg[k - 1] : String(e.title).replace(/^[^·]*·\s*/, '') || e.title;
+  return { n: n || e.title, a, tel };
+}
+let wake = null;
+async function showBig(e){
+  const x = addrOf(e); if(!x) return;
+  const f = document.createElement('div'); f.className = 'bigview';
+  f.innerHTML = `<div class="nm">${esc(x.n)}</div><div class="ad">${esc(x.a)}</div>${x.tel ? `<div class="tl">☎ ${esc(x.tel)}</div>` : ''}
+    <div class="bt"><button id="bvMap">지도 열기</button><button id="bvCopy">복사</button><button class="x" id="bvClose">닫기</button></div>`;
+  document.body.appendChild(f);
+  try{ wake = await navigator.wakeLock.request('screen'); }catch(err){}
+  const close = () => { f.remove(); try{ wake && wake.release(); }catch(err){} wake = null; };
+  f.querySelector('#bvClose').onclick = close;
+  f.querySelector('#bvCopy').onclick = async () => { try{ await navigator.clipboard.writeText(x.a); f.querySelector('#bvCopy').textContent = '복사됨'; }catch(err){ toast(x.a); } };
+  f.querySelector('#bvMap').onclick = () => window.open('https://maps.apple.com/?q=' + encodeURIComponent((x.n ? x.n + ', ' : '') + x.a), '_blank');
 }
 
 /* 일정 추가 · 수정 · 삭제 (ERP events 에 저장) */
@@ -791,5 +822,5 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
     let reloaded = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if(!reloaded){ reloaded = true; location.reload(); } });
   }
 })();
-window.__han = { parseSms, parseNote, expandTab, tripFromRow, todoItems, state: () => ({ trips, cur, note, meta, costs, queue: queue() }) };
+window.__han = { addrOf, parseSms, parseNote, expandTab, tripFromRow, todoItems, state: () => ({ trips, cur, note, meta, costs, queue: queue() }) };
 }
