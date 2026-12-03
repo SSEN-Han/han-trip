@@ -219,3 +219,7 @@ html,body{max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
 .sw:has(>.cell[data-o="1"]) .delx,.sw:has(>.cell[data-d="1"]) .delx{visibility:visible}
 .frm select{flex:1;border:0;background:none;font-size:17px;text-align:right;color:var(--ink)}
 .frm select.ssen{color:var(--primary)}.frm select.client{color:var(--danger)}
+
+/* v1.2.9 */
+.gsel{margin-top:6px;font-size:15px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);max-width:100%}
+.cgrp .ghd{background:var(--surface-2)}
