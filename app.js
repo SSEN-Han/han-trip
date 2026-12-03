@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.9';
+const APP_VERSION = '1.2.10';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -538,8 +538,10 @@ const NODEC = ['KRW','JPY'];
 const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); return NODEC.includes(c) ? Math.round(n).toLocaleString('ko-KR') : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
 const inAmt = (v, c) => NODEC.includes(c) ? String(Math.round(v)) : Number(v).toFixed(2);
 function parseSms(txt){
-  const s = txt.replace(/\[Web발신\]/g, ' ').replace(/\s+/g, ' ').trim(), r = {};
+  const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
+  const s = lines.join(' ').replace(/\s+/g, ' ').trim(), r = {};
   const c = s.match(/\((\d{4})\)/); if(c) r.card = c[1];
+  else if(/\((?=[\d*]*\*)[\d*]{4}\)/.test(s)) r.personal = true;   // 가려진 번호(7*4*) = 개인카드
   let m = s.match(/\b([A-Z]{3})\s*(-?[\d,]+(?:\.\d+)?)/);
   if(m){ r.cur = m[1]; r.amt = parseFloat(m[2].replace(/,/g,'')); }
   else if((m = s.match(/(-?[\d,]+)\s*원/))){ r.cur = 'KRW'; r.amt = parseInt(m[1].replace(/,/g,''), 10); }
@@ -547,6 +549,7 @@ function parseSms(txt){
   if(d){ const now = new Date(); let y = now.getFullYear(); if(+d[1] > now.getMonth() + 2) y--;
     r.date = `${y}-${d[1].padStart(2,'0')}-${d[2].padStart(2,'0')}`;
     const rest = s.slice(s.indexOf(d[0]) + d[0].length).replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
+  if(!r.shop && lines.length && !/\d{1,2}\/\d{1,2}|원|승인/.test(lines[0])) r.shop = lines[0];   // 알림톡: 첫 줄이 사용처
   r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
   return r;
 }
@@ -567,9 +570,9 @@ function fillFromSms(){
   $('f-a').value = 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
   $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; $('f-u').value = r.cur || 'KRW';
   $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
-  $('f-ab').value = r.card ? `${C.PAYER_PREFIX}(${r.card})` : '';
+  $('f-ab').value = r.card ? `${C.PAYER_PREFIX}(${r.card})` : r.personal ? '개인' : '';
   ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
-  const miss = [!r.date && '날짜', !r.shop && '내역', r.amt == null && '금액', !r.card && '카드'].filter(Boolean);
+  const miss = [!r.date && '날짜', !r.shop && '내역', r.amt == null && '금액', !r.card && !r.personal && '카드'].filter(Boolean);
   $('smsMsg').innerHTML = r.cancel ? '<div class="note warn">취소 문자예요. 금액을 마이너스로 넣었어요.</div>'
     : miss.length ? `<div class="note warn">${miss.join(' · ')}을(를) 못 읽었어요. 직접 넣어 주세요.</div>`
     : `<div class="note ok">읽었어요${r.overseas ? ' · 해외 결제' : ''}. 확인 후 추가를 누르세요.</div>`;
