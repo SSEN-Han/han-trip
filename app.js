@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.8';
+const APP_VERSION = '1.2.9';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -126,7 +126,7 @@ function enqueue(op){ const qu = queue(); qu.push(Object.assign({ qid: Date.now(
 let flushing = false;
 async function flush(){
   if(flushing || !navigator.onLine || !token()) return;
-  flushing = true;
+  flushing = true; let done = 0;
   try{
     for(const op of queue()){
       try{
@@ -135,7 +135,7 @@ async function flush(){
         else if(op.type === 'event'){ const r = await rpc('event', { tripId: op.tripId, op: op.action, match: op.match, ev: op.ev }); const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.events){ tr.raw.events = r.events; tr.rev = r.rev; } }
         else if(op.type === 'editExpense') await rpc('editExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match, data: op.row });
         else if(op.type === 'delExpense') await rpc('delExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match });
-        saveQueue(queue().filter(x => x.qid !== op.qid));
+        saveQueue(queue().filter(x => x.qid !== op.qid)); done++;
         if(op.type === 'editExpense'){ toast('경비 수정을 시트에 저장했어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
         if(op.type === 'delExpense'){ toast('경비를 지웠어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
         if(op.type === 'expense'){ toast(`경비 내역서 ${op.result}행에 기록했어요`); if(cur && cur.id === op.tripId) refreshCosts(true); }
@@ -146,6 +146,7 @@ async function flush(){
       }
     }
   } finally { flushing = false; renderStatus(); }
+  if(done && queue().length) return flush();   // 보내는 동안 새로 쌓인 것까지
 }
 window.addEventListener('online', flush);
 
@@ -209,14 +210,39 @@ if(mq) (mq.addEventListener ? mq.addEventListener('change', applyTheme) : mq.add
 
 /* ---------- 화면: 목록 ---------- */
 let trips = [], cur = null, note = null, meta = null, costs = [], syncing = false, lastErr = '';
+const OPNAME = { expense: '경비 추가', editExpense: '경비 수정', delExpense: '경비 삭제', event: '일정', todo: '할 일' };
+function opText(op){
+  const t = trips.find(x => x.id === op.tripId), code = t ? t.code : '';
+  let d = '';
+  if(op.type === 'expense' || op.type === 'editExpense') d = `${op.row.m} · ${fmtAmt(op.row.x, op.row.u)} ${op.row.u}`;
+  else if(op.type === 'delExpense') d = `${op.match.m} · ${op.at}행`;
+  else if(op.type === 'event') d = `${{ add: '추가', edit: '수정', del: '삭제' }[op.action] || ''} · ${(op.ev || op.match || {}).title || ''}`;
+  else if(op.type === 'todo') d = op.item ? `추가 · ${op.item.title || (op.item.steps || []).join(' > ')}` : `${op.action === 'step' ? '단계' : '체크'} 변경`;
+  return { name: OPNAME[op.type] || op.type, code, d };
+}
+function openQueue(){
+  const q = queue();
+  if(!q.length){ closeSheet(); renderStatus(); return; }
+  openSheet(`올리지 못한 변경 · ${q.length}건`, `<div class="group">${q.map(op => { const o = opText(op); return `<div class="cell"><div class="body"><div class="t" style="font-size:15px"><b>${esc(o.name)}</b>${o.code ? ' · ' + esc(o.code) : ''}</div><div class="m">${esc(o.d)}</div><div class="m" style="color:${op.error ? 'var(--danger)' : 'var(--warning)'}">${op.error ? '오류: ' + esc(op.error) : '올리는 중 · 연결되면 저장'}</div></div><button class="qdrop" data-q="${esc(op.qid)}" style="border:0;background:none;color:var(--danger);font-size:15px">버리기</button></div>`; }).join('')}</div>
+    <button class="pbtn" id="qRetry">모두 다시 보내기</button><div class="gfoot">버리면 폰에서만 지워지고 시트는 그대로예요. 같은 경비를 여러 번 고치면 마지막 수정 1건만 남아요.</div>`);
+  document.querySelectorAll('.qdrop').forEach(b => b.onclick = () => {
+    const op = queue().find(x => x.qid === b.dataset.q); if(!op) return;
+    if(!confirm(`"${opText(op).d}" 변경을 버릴까요?`)) return;
+    saveQueue(queue().filter(x => x.qid !== b.dataset.q));
+    if(cur && op.tripId === cur.id && /Expense|expense/.test(op.type)) refreshCosts(true);
+    openQueue(); renderStatus();
+  });
+  $('qRetry').onclick = async () => { saveQueue(queue().map(x => { delete x.error; return x; })); closeSheet(); await flush(); renderStatus(); if(queue().length) toast(`아직 ${queue().length}건이 남았어요`); else toast('모두 저장했어요'); };
+}
 function renderStatus(){
   const c = store.json('han-trips', null), n = queue().length, err = queue().filter(x => x.error).length;
   const at = c ? new Date(c.at) : null;
   $('status').innerHTML = !token() && !c ? '' : `<span class="dot ${navigator.onLine && token() ? '' : 'off'}"></span>
     <span>${syncing ? '<span class="spin"></span> 맞추는 중' : at ? `${at.getMonth()+1}/${at.getDate()} ${String(at.getHours()).padStart(2,'0')}:${String(at.getMinutes()).padStart(2,'0')} 기준` : ''}</span>
-    ${n ? `<span style="color:var(--warning)">올리지 못한 변경 ${n}건${err ? ` (오류 ${err})` : ''}</span>` : ''}
+    ${n ? `<a href="#" id="qOpen" style="color:var(--warning);text-decoration:none">올리지 못한 변경 ${n}건${err ? ` (오류 ${err})` : ''} ›</a>` : ''}
     ${!token() ? '<button id="reLogin">연결하기</button>' : '<button id="reSync">↻ 가져오기</button>'}
     ${lastErr ? `<span style="color:var(--danger)">${esc(lastErr)}</span>` : ''}`;
+  if($('qOpen')) $('qOpen').onclick = e => { e.preventDefault(); openQueue(); };
   if($('reLogin')) $('reLogin').onclick = login;
   if($('reSync')) $('reSync').onclick = fetchAll;
 }
@@ -670,7 +696,10 @@ function editCost(id){
     if(r.pending){
       const q = queue(), op = q.find(x => x.qid === r.qid); if(op){ op.row = row; saveQueue(q); }
     } else {
-      enqueue({ type: 'editExpense', tripId: cur.id, meta, at: r.at, match: { m: r.m, x: r.x, ab: r.ab }, row });
+      const q = queue(), prev = q.filter(x => x.type === 'editExpense' && x.tripId === cur.id && x.at === r.at && !x.sending);
+      const match = prev.length ? prev[0].match : { m: r.m, x: r.x, ab: r.ab };   // 시트에는 아직 처음 값이 있음
+      if(prev.length) saveQueue(q.filter(x => !prev.includes(x)));
+      enqueue({ type: 'editExpense', tripId: cur.id, meta, at: r.at, match, row });
     }
     Object.assign(r, row, r.pending ? {} : { editing: true }); closeSheet(); renderCosts(); renderStatus(); toast(r.pending ? '고쳤어요' : '고쳤어요 · 시트에 저장 중');
   };
@@ -784,7 +813,9 @@ async function pdfText(blob){
 const TICKET = /항공권|e-?ticket|itinerary|여정/i;
 const td0 = () => ymd(new Date());
 const activeTrips = () => trips.filter(t => !t.end || t.end >= td0());
-function tripForDate(d){ const day = 864e5, x = pD(d); return activeTrips().find(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
+function tripsForDate(d){ const day = 864e5, x = pD(d); return activeTrips().filter(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
+/* 예약 메일 → 출장: 날짜가 맞는 출장이 1개면 그것, 여러 개면 메일 주인(=나)이 출장자인 것, 그래도 여러 개면 직접 선택 */
+function resolveTrip(dates){ const L = [...new Set(dates.flatMap(d => tripsForDate(d)))]; if(L.length <= 1) return { t: L[0] || null, opts: L }; const mine = L.filter(isMine); return { t: mine.length === 1 ? mine[0] : null, opts: mine.length ? mine.concat(L.filter(x => !mine.includes(x))) : L }; }
 function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)))); }
 let fetching = false;
 async function fetchAll(){
@@ -803,7 +834,7 @@ async function fetchAll(){
     }
     gotKeys = new Set(await fkeys());
     prog(2);
-    const seen = new Set(), push = (e, src) => { const t = tripForDate(e.date); if(!t || hasEvent(t, e)) return; const k = `${t.id}|${e.date}|${e.time}|${e.flight}`; if(seen.has(k)) return; seen.add(k); cands.push({ t, e, src }); };
+    const seen = new Set(), push = (e, src, fixed) => { const k = `${e.date}|${e.time}|${e.flight}`; if(seen.has(k)) return; seen.add(k); cands.push({ e, src, fixed }); };
     for(const t of activeTrips()){
       const done = new Set();
       for(const ev of (t.raw.events || [])){
@@ -811,7 +842,7 @@ async function fetchAll(){
         for(const n of (ev.attachments || []).filter(n => TICKET.test(n))){
           const k = `${mid}/${n}`; if(done.has(k)) continue; done.add(k);
           const blob = await fget(k); if(!blob) continue;
-          try{ HanFlight.legEvents(HanFlight.parseFlights(await pdfText(blob)), { mailUrl: ev.mailUrl, booking: ev.booking, attachments: ev.attachments }).forEach(e => push(Object.assign(e, { via: true }), 'via')); }catch(e){}
+          try{ HanFlight.legEvents(HanFlight.parseFlights(await pdfText(blob)), { mailUrl: ev.mailUrl, booking: ev.booking, attachments: ev.attachments }).forEach(e => push(Object.assign(e, { via: true }), 'via', t)); }catch(e){}
         }
       }
     }
@@ -833,15 +864,35 @@ async function fetchAll(){
   finally{ fetching = false; $('fetchBtn').classList.remove('busy'); renderStatus(); }
 }
 function showCands(cands, mailErr){
-  if(!cands.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); return; }
-  const groups = [['via', '빠진 경유편'], ['new', '새 예약 메일']];
-  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 아래 일정 후보를 골라 추가하세요.</div>` + groups.map(([k, lab]) => { const L = cands.filter(c => c.src === k); return L.length ? `<div class="ghead">${lab} · ${L.length}</div><div class="group">${L.map(c => `<label class="cell cand"><input type="checkbox" data-i="${cands.indexOf(c)}" checked><div class="body"><div class="t" style="font-size:15px">${fD(pD(c.e.date))} ${esc(c.e.time)} · ${esc(c.e.title)}</div><div class="m">${esc(c.t.code)} · ${esc(c.e.detail || '')}</div></div></label>`).join('')}</div>` : ''; }).join('')
-    + `<button class="pbtn" id="candGo">선택한 일정 추가</button>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  // 예약(메일)별 묶음 → 출장 결정 → 이미 있는 구간 빼기
+  const G = new Map();
+  cands.forEach(c => { const k = (c.fixed ? c.fixed.id + '|' : '') + (c.e.mailUrl || c.e.booking || c.e.flight); if(!G.has(k)) G.set(k, { src: c.src, fixed: c.fixed, legs: [] }); G.get(k).legs.push(c.e); });
+  const groups = [...G.values()].map(g => { const r = g.fixed ? { t: g.fixed, opts: [g.fixed] } : resolveTrip(g.legs.map(e => e.date)); return Object.assign(g, r); })
+    .map(g => Object.assign(g, { legs: g.legs.filter(e => !activeTrips().some(t => hasEvent(t, e))) }))
+    .filter(g => g.legs.length && g.opts.length);
+  if(!groups.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); return; }
+  const who = e => { const m = String(e.mailUrl || '').match(/authuser=([^#&]+)/); return m ? decodeURIComponent(m[1]).split('@')[0] + '@ 메일' : ''; };
+  const trip = t => [t.code, tripCache(t.id).company, withRank(t.traveler)].filter(Boolean).map(esc).join(' · ');
+  const html = groups.map((g, gi) => {
+    const head = g.src === 'via' ? '빠진 경유편' : (g.legs[0].booking ? String(g.legs[0].booking).split(':')[0] + ' 예약' : '예약 메일');
+    const pick = g.t ? `<div class="m">출장: <b style="color:var(--primary)">${trip(g.t)}</b>${g.src === 'via' ? '' : ' (자동)'}</div>`
+      : `<div class="m" style="color:var(--warning)">날짜가 겹치는 출장 ${g.opts.length}개 · 출장을 골라야 추가돼요</div><select class="gsel" data-g="${gi}"><option value="">출장 선택…</option>${g.opts.map((t, i) => `<option value="${esc(t.id)}">${trip(t)}${i === 0 && isMine(t) ? ' (추천)' : ''}</option>`).join('')}</select>`;
+    return `<div class="group cgrp" data-g="${gi}" style="margin-top:12px"><div class="cell cand ghd"><input type="checkbox" class="gck"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px"><b>${esc(head)}</b> ${esc(who(g.legs[0]))}</div>${pick}</div></div>`
+      + g.legs.map((e, li) => `<label class="cell cand" style="padding-left:44px"><input type="checkbox" class="lck" data-l="${li}"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px">${fD(pD(e.date))} ${esc(e.time)} · ${esc(e.title)}</div>${e.detail ? `<div class="m">${esc(e.detail)}</div>` : ''}</div></label>`).join('') + '</div>';
+  }).join('');
+  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 같은 예약의 구간은 한 묶음으로 같은 출장에 들어가요.</div>${html}<button class="pbtn" id="candGo"></button>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  const count = () => { $('candGo').textContent = `선택한 일정 추가 (${document.querySelectorAll('.cgrp .lck:checked').length})`; };
+  document.querySelectorAll('.cgrp').forEach(box => { const g = groups[+box.dataset.g], gck = box.querySelector('.gck'), L = [...box.querySelectorAll('.lck')], sel = box.querySelector('.gsel');
+    gck.onchange = () => { L.forEach(x => x.checked = gck.checked); count(); };
+    L.forEach(x => x.onchange = () => { gck.checked = L.some(y => y.checked); count(); });
+    if(sel) sel.onchange = () => { g.t = g.opts.find(t => t.id === sel.value) || null; const on = !!g.t; gck.disabled = !on; gck.checked = on; L.forEach(x => { x.disabled = !on; x.checked = on; }); count(); };
+  });
+  count();
   $('candGo').onclick = () => {
-    const keep = cur;
-    document.querySelectorAll('.cand input:checked').forEach(c => { const x = cands[+c.dataset.i], ev = Object.assign({}, x.e); delete ev.leg;
-      cur = x.t; saveEventOp('add', null, ev); });
-    cur = keep; closeSheet(); if(cur) renderPlan(true); toast('일정을 추가했어요');
+    const keep = cur; let n = 0;
+    document.querySelectorAll('.cgrp').forEach(box => { const g = groups[+box.dataset.g]; if(!g.t) return;
+      box.querySelectorAll('.lck:checked').forEach(c => { const ev = Object.assign({}, g.legs[+c.dataset.l]); delete ev.leg; cur = g.t; saveEventOp('add', null, ev); n++; }); });
+    cur = keep; closeSheet(); if(cur) renderPlan(true); toast(n ? `일정 ${n}개를 추가했어요` : '추가한 일정이 없어요');
   };
 }
 $('fetchBtn').onclick = fetchAll;
