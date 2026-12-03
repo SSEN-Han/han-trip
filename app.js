@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.10';
+const APP_VERSION = '1.2.11';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -855,9 +855,12 @@ async function fetchAll(){
       const r = await rpc('mailScan', { after: since, max: 20 });
       for(const m of (r.messages || [])){
         const url = `https://mail.google.com/mail/?authuser=${encodeURIComponent(me)}#all/${m.id}`;
-        let parsed = HanFlight.parseFlights(m.body || '');
+        // 항공권 PDF를 먼저 읽고, 본문과 비교해서 구간이 더 많은 쪽을 씀
+        let parsed = { legs: [] };
         const pdfs = (m.atts || []).filter(n => TICKET.test(n));
-        if(!parsed.legs.length) for(const n of pdfs){ try{ const d = await rpc('file', { id: m.id, name: n }); const blob = new Blob([b64(d.data)], { type: 'application/pdf' }); await fput(`${m.id}/${n}`, blob); parsed = HanFlight.parseFlights(await pdfText(blob)); if(parsed.legs.length) break; }catch(e){} }
+        for(const n of pdfs){ try{ const k = `${m.id}/${n}`; let blob = await fget(k); if(!blob){ const d = await rpc('file', { id: m.id, name: n }); blob = new Blob([b64(d.data)], { type: 'application/pdf' }); await fput(k, blob); } const p = HanFlight.parseFlights(await pdfText(blob)); if(p.legs.length > parsed.legs.length) parsed = p; if(parsed.legs.length) break; }catch(e){} }
+        const fromBody = HanFlight.parseFlights(m.body || '');
+        if(fromBody.legs.length > parsed.legs.length) parsed = fromBody;
         HanFlight.legEvents(parsed, { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
       }
       store.set('han-mailscan', String(r.now || Math.floor(Date.now() / 1000)));
