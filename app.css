@@ -210,3 +210,12 @@ textarea::placeholder,.cell input::placeholder{color:var(--ink-faint)}
 .bigview .tl{font-size:28px;margin:10px 0 18px}.bigview .bt{display:flex;gap:10px}
 .bigview .bt button{flex:1;border:0;border-radius:12px;padding:15px;font-size:17px;background:#222;color:#fff}.bigview .bt .x{background:#0a84ff}
 @media (orientation:landscape){.bigview .ad{font-size:52px}}
+
+/* v1.2.7 */
+html,body{max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
+.view,.group,.cell,.body{min-width:0}
+.cell .t,.cell .m{overflow-wrap:anywhere}
+.sw .delx{visibility:hidden}
+.sw:has(>.cell[data-o="1"]) .delx,.sw:has(>.cell[data-d="1"]) .delx{visibility:visible}
+.frm select{flex:1;border:0;background:none;font-size:17px;text-align:right;color:var(--ink)}
+.frm select.ssen{color:var(--primary)}.frm select.client{color:var(--danger)}

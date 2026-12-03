@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.6';
+const APP_VERSION = '1.2.7';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -103,7 +103,7 @@ function parseNote(values){
 /* ---------- 데이터: 출장 상세 (노트 · 경비 내역서, 한 번에) ---------- */
 function expRows(v, first){
   const rows = [];
-  (v || []).forEach((r, i) => { const g = k => String(r[k] ?? '').trim(); if(g(0) || g(4) || g(12) || g(23)) rows.push({ at: first + i, a: g(0), e: g(4), i: g(8), m: g(12), u: g(20), x: g(23), ab: g(27), k: g(32) }); });
+  (v || []).forEach((r, i) => { const g = k => String(r[k] ?? '').trim(); if((g(0) || g(4) || g(12) || g(23)) && !(g(12) === '내역' || g(20) === '단위' || g(23) === '금액')) rows.push({ at: first + i, a: g(0), e: g(4), i: g(8), m: g(12), u: g(20), x: g(23), ab: g(27), k: g(32) }); });
   return rows;
 }
 async function loadDetail(t){
@@ -133,6 +133,7 @@ async function flush(){
         if(op.type === 'expense') op.result = await writeExpense(op);
         else if(op.type === 'todo') await writeTodo(op);
         else if(op.type === 'event'){ const r = await rpc('event', { tripId: op.tripId, op: op.action, match: op.match, ev: op.ev }); const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.events){ tr.raw.events = r.events; tr.rev = r.rev; } }
+        else if(op.type === 'editExpense') await rpc('editExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match, data: op.row });
         else if(op.type === 'delExpense') await rpc('delExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match });
         saveQueue(queue().filter(x => x.qid !== op.qid));
         if(op.type === 'delExpense'){ toast('경비를 지웠어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
@@ -475,12 +476,16 @@ function openAlarm(k){
   const cur0 = alarms()[k];
   openSheet('알람', `<div class="ghead">${fD(pD(d))} ${esc(t)} · ${esc(title)}</div>
     <div class="group">${opts.map(([l,v]) => `<div class="cell press" data-v="${v}" data-l="${l}"><span class="body">${l}</span><span class="val">${v}</span></div>`).join('')}</div>
-    <div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요.</div>
+    <div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요. <a href="#" id="almHow">만드는 법 ›</a></div>
+    <div class="group" id="almGuide" hidden style="font-size:15px;line-height:1.6;padding:12px 16px">단축어 앱 → ＋ → 이름 <b>${esc(C.ALARM_SHORTCUT)}</b> (띄어쓰기까지 똑같이)<br>
+    1. <b>텍스트 분할</b> (입력: 단축어 입력) · 사용자 지정 <b>|</b><br>2. <b>목록에서 항목 가져오기</b> · 첫 번째 항목<br>3. <b>텍스트에서 날짜 가져오기</b> (입력: 2번)<br>
+    4. <b>목록에서 항목 가져오기</b> (입력: 1번) · 마지막 항목<br>5. <b>알람 생성</b> · 시간: 3번 · 레이블: 4번</div>
     ${cur0 ? '<div class="group" style="margin-top:20px"><div class="cell press" id="almOff" style="color:var(--danger)">알람 표시 지우기</div></div>' : ''}`);
   document.querySelectorAll('#sheetBody [data-v]').forEach(c => c.onclick = () => {
     const A = alarms(); A[k] = `${c.dataset.v} (${c.dataset.l})`; store.put('han-alarms', A); closeSheet(); renderPlan(true);
     location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(C.ALARM_SHORTCUT)}&input=text&text=${encodeURIComponent(`${c.dataset.v}|${title}`)}`;
   });
+  $('almHow').onclick = e => { e.preventDefault(); $('almGuide').hidden = !$('almGuide').hidden; };
   if($('almOff')) $('almOff').onclick = () => { const A = alarms(); delete A[k]; store.put('han-alarms', A); closeSheet(); renderPlan(true); };
 }
 
@@ -595,7 +600,7 @@ function renderCosts(){
   const list = costs.slice(); if(costNewest) list.reverse();
   $('costSort').textContent = costNewest ? '최신순 ↓' : '오래된순 ↑';
   $('costCount').textContent = `${costs.length}건`;
-  $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell"><div class="body"><div class="t">${esc(r.m)}</div>
+  $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell" data-i="${esc(r.qid ? 'q:' + r.qid : 'r:' + r.at)}"><div class="body"><div class="t">${esc(r.m)}</div>
       <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}</div></div>
       <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
   swipeInit();
@@ -609,17 +614,17 @@ function renderCosts(){
 
 /* 경비 삭제: 왼쪽으로 밀기 */
 function closeSwipes(except){ document.querySelectorAll('.sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
-function swipeInit(){ bindSwipe('#costs', null, null); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); }
+function swipeInit(){ bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); }
 function bindSwipe(root, onDel, onTap){
   document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = '';
     f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -84 : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
     f.onpointermove = e => { if(x0 == null) return; const ddx = e.clientX - x0, ddy = e.clientY - y0;
       if(!lock){ if(Math.abs(ddx) < 6 && Math.abs(ddy) < 6) return; lock = Math.abs(ddx) > Math.abs(ddy) ? 'x' : 'y'; }
-      if(lock !== 'x') return; dx = Math.min(0, Math.max(-84, ddx + (f.dataset.o ? -84 : 0))); f.style.transform = `translateX(${dx}px)`; };
-    f.onpointerup = e => { if(x0 == null) return; x0 = null; f.style.transition = '';
+      if(lock !== 'x') return; f.dataset.d = '1'; dx = Math.min(0, Math.max(-84, ddx + (f.dataset.o ? -84 : 0))); f.style.transform = `translateX(${dx}px)`; };
+    f.onpointerup = e => { if(x0 == null) return; x0 = null; f.style.transition = ''; delete f.dataset.d;
       if(!lock){ if(onTap && !f.dataset.o && !e.target.closest('a,button')) onTap(f.dataset.i); return; }
       if(lock !== 'x') return; const o = dx < -40; f.style.transform = o ? 'translateX(-84px)' : ''; f.dataset.o = o ? '1' : ''; };
-    f.onpointercancel = () => { x0 = null; f.style.transition = ''; f.style.transform = f.dataset.o ? 'translateX(-84px)' : ''; };
+    f.onpointercancel = () => { x0 = null; delete f.dataset.d; f.style.transition = ''; f.style.transform = f.dataset.o ? 'translateX(-84px)' : ''; };
   });
   if(onDel) document.querySelectorAll(root + ' .delx').forEach(b => b.onclick = () => onDel(b.dataset.i));
 }
@@ -632,6 +637,42 @@ function askDelCost(at, qid){
     if(r.pending){ saveQueue(queue().filter(x => x.qid !== r.qid)); costs = costs.filter(x => x !== r); }
     else { enqueue({ type: 'delExpense', tripId: cur.id, meta, at: r.at, match: { e: r.e, m: r.m, x: r.x, ab: r.ab } }); costs = costs.filter(x => x !== r); }
     closeSheet(); renderCosts(); renderStatus(); };
+}
+
+/* 경비 수정: 누르면 아래에서 수정 창 (추가와 같은 7칸 · 드롭다운) */
+function editCost(id){
+  const r = costs.find(x => id.startsWith('q:') ? x.qid === id.slice(2) : String(x.at) === id.slice(2)); if(!r) return;
+  if(!r.pending && !(navigator.onLine && token())){ toast('인터넷이 연결되어 있을 때 고칠 수 있어요'); return; }
+  const co = shortName((note && note.company) || (cur && tripCache(cur.id).company) || '');
+  const bills = [...new Set(['SSEN', ...(co ? [co] : []), ...customBills(), r.a].filter(Boolean))];
+  const units = [...new Set(['KRW', 'EUR', 'USD', 'JPY', r.u].filter(Boolean))];
+  const opt = (L, v) => L.map(o => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('');
+  const iso = /^\d{4}-\d{2}-\d{2}/.test(r.e) ? r.e.slice(0, 10) : '';
+  openSheet('경비 수정', `<div class="group frm">
+    <div class="cell"><span class="body">청구처</span><select id="ce-a" class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${opt(bills, r.a)}<option value="__new">＋ 직접 입력</option></select></div>
+    <div class="cell" id="ce-a2w" style="display:none"><input id="ce-a2" placeholder="청구처 이름"></div>
+    <div class="cell"><span class="body">날짜</span><input id="ce-e" type="date" value="${esc(iso)}"></div>
+    <div class="cell"><span class="body">영수증</span><input id="ce-i" value="${esc(r.i || '-')}"></div>
+    <div class="cell"><span class="body">내역</span><input id="ce-m" value="${esc(r.m)}"></div>
+    <div class="cell"><span class="body">단위</span><select id="ce-u">${opt(units, r.u)}</select></div>
+    <div class="cell"><span class="body">금액</span><input id="ce-x" inputmode="decimal" value="${esc(String(r.x).replace(/,/g, ''))}"></div>
+    <div class="cell"><span class="body">결제</span><input id="ce-ab" value="${esc(r.ab)}"></div></div>
+    <div class="gfoot">${r.pending ? '아직 시트에 올라가지 않은 경비예요. 올라갈 내용을 고쳐요.' : `경비 내역서 ${esc(r.at)}행의 7칸만 다시 저장해요. 수식 칸과 문자 원문 메모는 그대로예요.`}</div>
+    <button class="pbtn" id="ceSave">저장</button>`);
+  const a = $('ce-a'); a.onchange = () => { $('ce-a2w').style.display = a.value === '__new' ? '' : 'none'; a.className = a.value === 'SSEN' ? 'ssen' : 'client'; };
+  $('ceSave').onclick = () => {
+    let bill = a.value === '__new' ? $('ce-a2').value.trim() : a.value; if(!bill){ toast('청구처를 넣어 주세요'); return; }
+    if(a.value === '__new'){ const L = customBills(); if(!L.includes(bill)){ L.push(bill); store.put('han-billto', L); } }
+    const u = $('ce-u').value, xv = Number($('ce-x').value.replace(/[^\d.-]/g, ''));
+    if(!$('ce-m').value.trim() || isNaN(xv)){ toast('내역과 금액을 확인해 주세요'); return; }
+    const row = { a: bill, e: $('ce-e').value, i: $('ce-i').value.trim() || '-', m: $('ce-m').value.trim(), u, x: (u === 'EUR' || u === 'USD') ? xv.toFixed(2) : String(Math.round(xv)), ab: $('ce-ab').value.trim() };
+    if(r.pending){
+      const q = queue(), op = q.find(x => x.qid === r.qid); if(op){ op.row = row; saveQueue(q); }
+    } else {
+      enqueue({ type: 'editExpense', tripId: cur.id, meta, at: r.at, match: { m: r.m, x: r.x, ab: r.ab }, row });
+    }
+    Object.assign(r, row); closeSheet(); renderCosts(); renderStatus(); toast(r.pending ? '고쳤어요' : '고쳤어요 · 시트에 저장 중');
+  };
 }
 
 /* ---------- 시트(아래에서 올라오는 창) · 설정 ---------- */
