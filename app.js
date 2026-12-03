@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.7';
+const APP_VERSION = '1.2.8';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -136,11 +136,12 @@ async function flush(){
         else if(op.type === 'editExpense') await rpc('editExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match, data: op.row });
         else if(op.type === 'delExpense') await rpc('delExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match });
         saveQueue(queue().filter(x => x.qid !== op.qid));
+        if(op.type === 'editExpense'){ toast('경비 수정을 시트에 저장했어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
         if(op.type === 'delExpense'){ toast('경비를 지웠어요'); if(cur && cur.id === op.tripId) refreshCosts(true); }
         if(op.type === 'expense'){ toast(`경비 내역서 ${op.result}행에 기록했어요`); if(cur && cur.id === op.tripId) refreshCosts(true); }
       }catch(e){
         if(e instanceof NeedLogin) break;
-        if(e.status >= 400 && e.status < 500 && e.status !== 429){ op.error = e.message; saveQueue(queue().map(x => x.qid === op.qid ? op : x)); }
+        if(e.status >= 400 && e.status < 500 && e.status !== 429){ op.error = e.message; if(/Expense|event/.test(op.type)) toast('저장 실패: ' + e.message); saveQueue(queue().map(x => x.qid === op.qid ? op : x)); }
         else break;
       }
     }
@@ -478,12 +479,11 @@ function openAlarm(k){
     <div class="group">${opts.map(([l,v]) => `<div class="cell press" data-v="${v}" data-l="${l}"><span class="body">${l}</span><span class="val">${v}</span></div>`).join('')}</div>
     <div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요. <a href="#" id="almHow">만드는 법 ›</a></div>
     <div class="group" id="almGuide" hidden style="font-size:15px;line-height:1.6;padding:12px 16px">단축어 앱 → ＋ → 이름 <b>${esc(C.ALARM_SHORTCUT)}</b> (띄어쓰기까지 똑같이)<br>
-    1. <b>텍스트 분할</b> (입력: 단축어 입력) · 사용자 지정 <b>|</b><br>2. <b>목록에서 항목 가져오기</b> · 첫 번째 항목<br>3. <b>텍스트에서 날짜 가져오기</b> (입력: 2번)<br>
-    4. <b>목록에서 항목 가져오기</b> (입력: 1번) · 마지막 항목<br>5. <b>알람 생성</b> · 시간: 3번 · 레이블: 4번</div>
+    1. 검색에서 <b>알람 생성</b> 추가<br>2. 시간 칸(매번 묻기)을 눌러 <b>변수 선택 → 단축어 입력</b><br>3. 레이블은 <b>출장</b> 등 원하는 이름</div>
     ${cur0 ? '<div class="group" style="margin-top:20px"><div class="cell press" id="almOff" style="color:var(--danger)">알람 표시 지우기</div></div>' : ''}`);
   document.querySelectorAll('#sheetBody [data-v]').forEach(c => c.onclick = () => {
     const A = alarms(); A[k] = `${c.dataset.v} (${c.dataset.l})`; store.put('han-alarms', A); closeSheet(); renderPlan(true);
-    location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(C.ALARM_SHORTCUT)}&input=text&text=${encodeURIComponent(`${c.dataset.v}|${title}`)}`;
+    location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(C.ALARM_SHORTCUT)}&input=text&text=${encodeURIComponent(c.dataset.v)}`;
   });
   $('almHow').onclick = e => { e.preventDefault(); $('almGuide').hidden = !$('almGuide').hidden; };
   if($('almOff')) $('almOff').onclick = () => { const A = alarms(); delete A[k]; store.put('han-alarms', A); closeSheet(); renderPlan(true); };
@@ -584,7 +584,8 @@ $('costSort').onclick = () => { costNewest = !costNewest; store.set('han-cost-so
 function setCosts(t, rows){
   const q = queue().filter(x => x.tripId === t.id), gone = new Set(q.filter(x => x.type === 'delExpense').map(x => x.at));
   const pend = q.filter(x => x.type === 'expense').map(x => Object.assign({ at: '…', pending: true, qid: x.qid }, x.row));
-  costs = rows.filter(r => !gone.has(r.at)).concat(pend);
+  const edits = q.filter(x => x.type === 'editExpense');
+  costs = rows.filter(r => !gone.has(r.at)).map(r => { const e = edits.filter(x => x.at === r.at).pop(); return e ? Object.assign({}, r, e.row, { editing: !e.error, err: e.error }) : r; }).concat(pend);
 }
 async function refreshCosts(silent){
   if(!cur) return;
@@ -601,7 +602,7 @@ function renderCosts(){
   $('costSort').textContent = costNewest ? '최신순 ↓' : '오래된순 ↑';
   $('costCount').textContent = `${costs.length}건`;
   $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell" data-i="${esc(r.qid ? 'q:' + r.qid : 'r:' + r.at)}"><div class="body"><div class="t">${esc(r.m)}</div>
-      <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}</div></div>
+      <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending || r.editing ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}${r.err ? ' · <span style="color:var(--danger)">저장 실패</span>' : ''}</div></div>
       <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
   swipeInit();
   const num = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n; };
@@ -671,7 +672,7 @@ function editCost(id){
     } else {
       enqueue({ type: 'editExpense', tripId: cur.id, meta, at: r.at, match: { m: r.m, x: r.x, ab: r.ab }, row });
     }
-    Object.assign(r, row); closeSheet(); renderCosts(); renderStatus(); toast(r.pending ? '고쳤어요' : '고쳤어요 · 시트에 저장 중');
+    Object.assign(r, row, r.pending ? {} : { editing: true }); closeSheet(); renderCosts(); renderStatus(); toast(r.pending ? '고쳤어요' : '고쳤어요 · 시트에 저장 중');
   };
 }
 
