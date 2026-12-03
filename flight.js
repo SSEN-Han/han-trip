@@ -41,7 +41,33 @@
         if(parts[1]){ const f1 = parts[1].match(/([A-Z0-9]{2}\s?\d{1,4})/); cur.codeshare = f1 ? f1[1].replace(/\s/g, '') : ''; }
       }
     });
-    return { booking, legs: legs.filter(x => x.dep && x.arr) };
+    const ok = legs.filter(x => x.dep && x.arr);
+    if(ok.length) return { booking, legs: ok };
+    return parseMailBody(text);
+  }
+  // trip.com 예약 확정 메일 본문: "가는편: 서울 - 취리히 | 2026년 12월 14일" / "13:30  ICN 인천국제공항 T1" / "루프트한자 LH719 | 일반석" / "12월 18일"
+  function parseMailBody(text){
+    const t = String(text || '').replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '').replace(/\u00a0/g, ' ');
+    const L = t.split(/\n/).map(x => x.replace(/[\t ]+/g, ' ').trim()).filter(Boolean);
+    const booking = ((t.match(/예약번호\s*([\d\s]{12,})/) || [])[1] || '').replace(/\s/g, '');
+    const pnr = (t.match(/PNR\)?\s*[:：]\s*([A-Z0-9]{6})/) || [])[1] || '';
+    let y = 0, mo = 0, d = 0, cur = null; const legs = [], pts = [];
+    const day = () => `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    L.forEach(l => {
+      let m;
+      if((m = l.match(/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/))){ y = +m[1]; mo = +m[2]; d = +m[3]; return; }
+      if(y && (m = l.match(/^(\d{1,2})\s*월\s*(\d{1,2})\s*일$/))){ const nm = +m[1]; if(nm < mo) y++; mo = nm; d = +m[2]; if(pts.length % 2 === 1) pts[pts.length - 1].dayChange = day(); return; }
+      if(y && (m = l.match(/^(\d{1,2}:\d{2})\s+([A-Z]{3})\s+(.+)$/))){
+        const tm = m[3].match(/\s(T\d+)$/);
+        pts.push({ time: m[1].padStart(5, '0'), code: m[2], airport: tm ? m[3].slice(0, tm.index).trim() : m[3].trim(), term: tm ? tm[1] : '', date: day() });
+        if(pts.length % 2 === 1){ cur = { dep: pts[pts.length - 1], pnr }; legs.push(cur); } else if(cur){ cur.arr = pts[pts.length - 1]; }
+        return;
+      }
+      if(cur && !cur.flight && (m = l.match(/^(.+?)\s+([A-Z0-9]{2}\d{1,4})\s*\|/))){ cur.airline = m[1].trim(); cur.flight = m[2]; }
+    });
+    // 날짜가 바뀐 줄("12월 18일")은 그 다음 도착 시간에 적용
+    legs.forEach(g => { if(g.dep.dayChange && g.arr) g.arr.date = g.dep.dayChange; });
+    return { booking, legs: legs.filter(g => g.dep && g.arr) };
   }
   // 구간 → ERP 일정(출발·도착 한 쌍)
   function legEvents(parsed, opt){
@@ -75,6 +101,6 @@
     });
     return res;
   }
-  const api = { parseFlights, legEvents, layovers, airportCode: code };
+  const api = { parseFlights, parseMailBody, legEvents, layovers, airportCode: code };
   if(typeof module !== 'undefined' && module.exports) module.exports = api; else root.HanFlight = api;
 })(typeof window !== 'undefined' ? window : globalThis);
