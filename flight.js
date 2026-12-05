@@ -69,6 +69,52 @@
     legs.forEach(g => { if(g.dep.dayChange && g.arr) g.arr.date = g.dep.dayChange; });
     return { booking, legs: legs.filter(g => g.dep && g.arr) };
   }
+
+  // 호텔 예약 확정 메일(메리어트 본보이 · 힐튼 아너스 · 트립닷컴) → 체크인/체크아웃
+  function parseHotel(text, subject){
+    const raw = String(text || '').replace(/[​-‏‪-‮⁠﻿]/g, '').replace(/ /g, ' ');
+    const L = raw.split(/\n/).map(x => x.replace(/[\t ]+/g, ' ').trim()).filter(Boolean);
+    const subj = String(subject || '');
+    const pad = n => String(n).padStart(2, '0');
+    const ymd = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+    const hm = s => { if(!s) return ''; let m = s.match(/(오전|오후)?\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i); if(!m) return ''; let h = +m[2]; const pm = m[1] === '오후' || /pm/i.test(m[4] || ''), am = m[1] === '오전' || /am/i.test(m[4] || ''); if(pm && h < 12) h += 12; if(am && h === 12) h = 0; return `${pad(h)}:${m[3]}`; };
+    const H = { name: '', addr: '', tel: '', conf: '', inDate: '', inTime: '', outDate: '', outTime: '' };
+    const idx = re => L.findIndex(l => re.test(l));
+    if(/marriott|본보이|확약 번호/i.test(raw)){
+      // 메리어트: 첫 줄 호텔명, 다음 줄 주소, 전화 / "체크인" 다음 줄 날짜 YYYY/MM/DD, 그다음 시간
+      H.name = L[0]; H.addr = L[1] || ''; H.tel = (L[2] || '').match(/^\+?[\d\s-]{7,}$/) ? L[2] : '';
+      H.conf = (raw.match(/확약 번호[:\s]*(\d+)/) || raw.match(/Confirmation (?:Number|#)[:\s]*(\d+)/i) || [])[1] || '';
+      const at = (lab, k) => { const i = idx(new RegExp('^' + lab + '$')); if(i < 0) return; const d = (L[i + 1] || '').match(/(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})/); if(d) H[k + 'Date'] = ymd(d[1], d[2], d[3]); H[k + 'Time'] = hm(L[i + 2]); };
+      at('체크인', 'in'); at('체크아웃', 'out');
+    } else if(/hilton|힐튼|Hilton Honors/i.test(raw)){
+      // 힐튼: "예약 확인 번호 N" 다음 줄 호텔명, 주소, 전화 / "9월 28" + "체크인: 4:00 PM"
+      const ci = idx(/예약 확인 번호|Confirmation (?:Number|#)/i);
+      H.conf = (raw.match(/(?:예약 확인 번호|확인 no\.|Confirmation (?:Number|#)?)\s*#?\s*(\d{6,})/i) || [])[1] || '';
+      if(ci >= 0){ H.name = L[ci + 1] || ''; H.addr = L[ci + 2] || ''; H.tel = /^\+?[\d\s().-]{7,}$/.test(L[ci + 3] || '') ? L[ci + 3] : ''; }
+      const y0 = +((raw.match(/(\d{4})\s*예약이 확정|,\s*(\d{4})/) || [])[1] || (raw.match(/(20\d{2})/) || [])[1] || new Date().getFullYear());
+      const at = (lab, k) => { const i = idx(new RegExp('^' + lab + '\\s*:')); if(i < 0) return; H[k + 'Time'] = hm(L[i]); for(let j = i - 1; j >= Math.max(0, i - 3); j--){ const d = L[j].match(/^(\d{1,2})\s*월\s*(\d{1,2})$/); if(d){ H[k + 'Mo'] = +d[1]; H[k + 'D'] = +d[2]; break; } } };
+      at('체크인', 'in'); at('체크아웃', 'out');
+      if(H.inMo){ H.inDate = ymd(y0, H.inMo, H.inD); if(H.outMo) H.outDate = ymd(H.outMo < H.inMo ? y0 + 1 : y0, H.outMo, H.outD); }
+    } else {
+      // 트립닷컴: "체크인" 다음 줄 "2026년 8월 28일 15:00~00:30" / "주소" 다음 줄 / "전화 문의+45-…" / 제목 "[예약 확정 안내] 호텔명 예약이"
+      H.name = (subj.match(/\]\s*(.+?)\s*예약이 확정/) || [])[1] || '';
+      if(!H.name){ const t = idx(/^전화 문의/); if(t >= 2) H.name = L[t - 2]; }
+      H.tel = ((raw.match(/전화 문의\s*([+\d][\d\s-]{6,})/) || [])[1] || '').trim();
+      const a = idx(/^주소$/); if(a >= 0) H.addr = L[a + 1] || '';
+      H.conf = ((raw.match(/예약 번호\s*(\d{10,})/) || [])[1] || '');
+      const at = (lab, k) => { const i = L.findIndex((l, n) => l === lab && /\d{4}\s*년/.test(L[n + 1] || '')); if(i < 0) return; const d = L[i + 1].match(/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(\d{1,2}:\d{2})?/); if(d){ H[k + 'Date'] = ymd(d[1], d[2], d[3]); H[k + 'Time'] = d[4] ? d[4].padStart(5, '0') : ''; } };
+      at('체크인', 'in'); at('체크아웃', 'out');
+    }
+    return H.name && H.inDate && H.outDate ? H : null;
+  }
+  function hotelEvents(H, opt){
+    opt = opt || {}; if(!H) return [];
+    const base = { mailUrl: opt.mailUrl || '', booking: H.conf ? `hotel:${H.conf}` : '', attachments: opt.attachments || [], kind: 'hotel', hotel: H.name };
+    return [
+      Object.assign({ date: H.inDate, time: H.inTime || '15:00', title: '호텔 체크인', hint: H.inTime ? `체크인 ${H.inTime}부터` : '', detail: [H.name, H.addr, H.tel, H.conf ? `확인번호 ${H.conf}` : ''].filter(Boolean).join(' · ') }, base),
+      Object.assign({ date: H.outDate, time: H.outTime || '11:00', title: '호텔 체크아웃', hint: H.outTime ? `체크아웃 ${H.outTime}까지` : '', detail: [H.name, H.addr].filter(Boolean).join(' · ') }, base, { attachments: [] })
+    ];
+  }
   // 구간 → ERP 일정(출발·도착 한 쌍)
   function legEvents(parsed, opt){
     opt = opt || {}; const out = [], L = parsed.legs;
@@ -101,6 +147,6 @@
     });
     return res;
   }
-  const api = { parseFlights, parseMailBody, legEvents, layovers, airportCode: code };
+  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, legEvents, layovers, airportCode: code };
   if(typeof module !== 'undefined' && module.exports) module.exports = api; else root.HanFlight = api;
 })(typeof window !== 'undefined' ? window : globalThis);
