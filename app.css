@@ -234,3 +234,4 @@ html,body{max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
 .tstar{color:#ffcc00;font-size:12px;margin-left:6px}
 .tdb{user-select:none;-webkit-user-select:none}
 .verline{justify-content:center;margin:28px 16px 8px}
+body.listmode .verline{position:fixed;left:0;right:0;bottom:0;z-index:25;margin:0;padding:10px 0 calc(10px + env(safe-area-inset-bottom));background:var(--bar);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-top:.5px solid var(--line)}
