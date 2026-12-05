@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.11';
+const APP_VERSION = '1.2.13';
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -819,7 +819,7 @@ const activeTrips = () => trips.filter(t => !t.end || t.end >= td0());
 function tripsForDate(d){ const day = 864e5, x = pD(d); return activeTrips().filter(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
 /* 예약 메일 → 출장: 날짜가 맞는 출장이 1개면 그것, 여러 개면 메일 주인(=나)이 출장자인 것, 그래도 여러 개면 직접 선택 */
 function resolveTrip(dates){ const L = [...new Set(dates.flatMap(d => tripsForDate(d)))]; if(L.length <= 1) return { t: L[0] || null, opts: L }; const mine = L.filter(isMine); return { t: mine.length === 1 ? mine[0] : null, opts: mine.length ? mine.concat(L.filter(x => !mine.includes(x))) : L }; }
-function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)))); }
+function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)) || (e.kind === 'hotel' && x.title === e.title))); }
 let fetching = false;
 async function fetchAll(){
   if(!token()){ login(); return; }
@@ -837,7 +837,7 @@ async function fetchAll(){
     }
     gotKeys = new Set(await fkeys());
     prog(2);
-    const seen = new Set(), push = (e, src, fixed) => { const k = `${e.date}|${e.time}|${e.flight}`; if(seen.has(k)) return; seen.add(k); cands.push({ e, src, fixed }); };
+    const seen = new Set(), push = (e, src, fixed) => { const k = `${e.date}|${e.time}|${e.flight || e.title}`; if(seen.has(k)) return; seen.add(k); cands.push({ e, src, fixed }); };
     for(const t of activeTrips()){
       const done = new Set();
       for(const ev of (t.raw.events || [])){
@@ -861,7 +861,8 @@ async function fetchAll(){
         for(const n of pdfs){ try{ const k = `${m.id}/${n}`; let blob = await fget(k); if(!blob){ const d = await rpc('file', { id: m.id, name: n }); blob = new Blob([b64(d.data)], { type: 'application/pdf' }); await fput(k, blob); } const p = HanFlight.parseFlights(await pdfText(blob)); if(p.legs.length > parsed.legs.length) parsed = p; if(parsed.legs.length) break; }catch(e){} }
         const fromBody = HanFlight.parseFlights(m.body || '');
         if(fromBody.legs.length > parsed.legs.length) parsed = fromBody;
-        HanFlight.legEvents(parsed, { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
+        if(parsed.legs.length) HanFlight.legEvents(parsed, { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
+        else HanFlight.hotelEvents(HanFlight.parseHotel(m.body || '', m.subject || ''), { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
       }
       store.set('han-mailscan', String(r.now || Math.floor(Date.now() / 1000)));
     }catch(e){ if(e instanceof NeedLogin) throw e; mailErr = e.message; }
@@ -876,17 +877,20 @@ function showCands(cands, mailErr){
   const groups = [...G.values()].map(g => { const r = g.fixed ? { t: g.fixed, opts: [g.fixed] } : resolveTrip(g.legs.map(e => e.date)); return Object.assign(g, r); })
     .map(g => Object.assign(g, { legs: g.legs.filter(e => !activeTrips().some(t => hasEvent(t, e))) }))
     .filter(g => g.legs.length && g.opts.length);
-  if(!groups.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); return; }
+  const rescan = '<button class="pbtn" id="reScan" style="background:var(--surface-2);color:var(--primary)">최근 30일 메일 다시 찾기</button>';
+  const bindRescan = () => { if($('reScan')) $('reScan').onclick = () => { store.set('han-mailscan', String(Math.floor(Date.now() / 1000) - 30 * 86400)); closeSheet(); fetchAll(); }; };
+  if(!groups.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${rescan}<div class="gfoot">예전에 받은 항공권·호텔 메일이 빠졌다면 다시 찾기를 눌러 주세요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); bindRescan(); return; }
   const who = e => { const m = String(e.mailUrl || '').match(/authuser=([^#&]+)/); return m ? decodeURIComponent(m[1]).split('@')[0] + '@ 메일' : ''; };
   const trip = t => [t.code, tripCache(t.id).company, withRank(t.traveler)].filter(Boolean).map(esc).join(' · ');
   const html = groups.map((g, gi) => {
-    const head = g.src === 'via' ? '빠진 경유편' : (g.legs[0].booking ? String(g.legs[0].booking).split(':')[0] + ' 예약' : '예약 메일');
+    const head = g.src === 'via' ? '빠진 경유편' : g.legs[0].kind === 'hotel' ? `호텔 · ${g.legs[0].hotel || ''}` : (g.legs[0].booking ? String(g.legs[0].booking).split(':')[0] + ' 항공권' : '예약 메일');
     const pick = g.t ? `<div class="m">출장: <b style="color:var(--primary)">${trip(g.t)}</b>${g.src === 'via' ? '' : ' (자동)'}</div>`
       : `<div class="m" style="color:var(--warning)">날짜가 겹치는 출장 ${g.opts.length}개 · 출장을 골라야 추가돼요</div><select class="gsel" data-g="${gi}"><option value="">출장 선택…</option>${g.opts.map((t, i) => `<option value="${esc(t.id)}">${trip(t)}${i === 0 && isMine(t) ? ' (추천)' : ''}</option>`).join('')}</select>`;
     return `<div class="group cgrp" data-g="${gi}" style="margin-top:12px"><div class="cell cand ghd"><input type="checkbox" class="gck"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px"><b>${esc(head)}</b> ${esc(who(g.legs[0]))}</div>${pick}</div></div>`
       + g.legs.map((e, li) => `<label class="cell cand" style="padding-left:44px"><input type="checkbox" class="lck" data-l="${li}"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px">${fD(pD(e.date))} ${esc(e.time)} · ${esc(e.title)}</div>${e.detail ? `<div class="m">${esc(e.detail)}</div>` : ''}</div></label>`).join('') + '</div>';
   }).join('');
-  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 같은 예약의 구간은 한 묶음으로 같은 출장에 들어가요.</div>${html}<button class="pbtn" id="candGo"></button>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 같은 예약의 구간은 한 묶음으로 같은 출장에 들어가요.</div>${html}<button class="pbtn" id="candGo"></button>${rescan}${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  bindRescan();
   const count = () => { $('candGo').textContent = `선택한 일정 추가 (${document.querySelectorAll('.cgrp .lck:checked').length})`; };
   document.querySelectorAll('.cgrp').forEach(box => { const g = groups[+box.dataset.g], gck = box.querySelector('.gck'), L = [...box.querySelectorAll('.lck')], sel = box.querySelector('.gsel');
     gck.onchange = () => { L.forEach(x => x.checked = gck.checked); count(); };
@@ -897,7 +901,7 @@ function showCands(cands, mailErr){
   $('candGo').onclick = () => {
     const keep = cur; let n = 0;
     document.querySelectorAll('.cgrp').forEach(box => { const g = groups[+box.dataset.g]; if(!g.t) return;
-      box.querySelectorAll('.lck:checked').forEach(c => { const ev = Object.assign({}, g.legs[+c.dataset.l]); delete ev.leg; cur = g.t; saveEventOp('add', null, ev); n++; }); });
+      box.querySelectorAll('.lck:checked').forEach(c => { const ev = Object.assign({}, g.legs[+c.dataset.l]); delete ev.leg; delete ev.kind; delete ev.hotel; cur = g.t; saveEventOp('add', null, ev); n++; }); });
     cur = keep; closeSheet(); if(cur) renderPlan(true); toast(n ? `일정 ${n}개를 추가했어요` : '추가한 일정이 없어요');
   };
 }
