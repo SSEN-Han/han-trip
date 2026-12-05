@@ -1,5 +1,5 @@
 // 출장 앱 — 화면 파일 캐시. 버전을 올리면 새로고침 때 새 파일로 바뀜
-const VERSION = 'han-trip-1.2.13';
+const VERSION = 'han-trip-1.2.14';
 const SHELL = ['./', './index.html', './app.css', './app.js', './config.js', './flight.js', './manifest.json', './icon.svg', './icon-180.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'no-cache' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
