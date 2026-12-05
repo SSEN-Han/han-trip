@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.16';
+const APP_VERSION = '1.3.0';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -112,7 +112,7 @@ async function loadDetail(t){
   const d = await rpc('detail', { project: t.project, expenseId: sheetIdOf(t.docs.expense) });
   let n = { company: '', items: [], sum: '', gid: null };
   if(d.note){ n = parseNote(d.note.values); n.gid = d.note.gid; }
-  const m = d.exp ? { id: d.exp.id, title: d.exp.title, tab: d.exp.tab, gid: d.exp.gid } : null;
+  const m = d.exp ? { id: d.exp.id, title: d.exp.title, tab: d.exp.tab, gid: d.exp.gid, units: d.exp.units || null, files: d.exp.files || {}, folder: d.exp.folder || '' } : null;
   return { note: n, meta: m, rows: d.exp ? expRows(d.exp.rows, d.exp.first) : [] };
 }
 
@@ -254,7 +254,7 @@ const withRank = s => String(s || '').split(/\s*,\s*/).filter(Boolean).map(n => 
 const myName = () => (store.get('han-myname') || '').trim();
 const who = () => myName() ? (store.get('han-who') || 'mine') : 'all';
 const isMine = t => { const n = myName(); return !!n && String(t.traveler || '').replace(/\s/g,'').startsWith(n.replace(/\s/g,'')); };
-function tripState(t){ const td = ymd(new Date()); return t.end && t.end < td ? 'past' : (t.start && t.start <= td ? 'now' : 'soon'); }
+function tripState(t){ const td = ymd(new Date()); if(t.raw.closed) return 'closed'; return t.end && t.end < td ? 'past' : (t.start && t.start <= td ? 'now' : 'soon'); }
 function renderList(){
   renderStatus();
   if(!trips.length){
@@ -264,18 +264,18 @@ function renderList(){
     return;
   }
   const w = who(), shown = w === 'mine' ? trips.filter(isMine) : trips, hidden = trips.length - shown.length;
-  const g = { now: [], soon: [], past: [] }; shown.forEach(t => g[tripState(t)].push(t));
-  g.now.sort((a,b) => a.start.localeCompare(b.start)); g.soon.sort((a,b) => a.start.localeCompare(b.start)); g.past.sort((a,b) => b.start.localeCompare(a.start));
-  const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장' };
+  const g = { now: [], soon: [], past: [], closed: [] }; shown.forEach(t => g[tripState(t)].push(t));
+  g.now.sort((a,b) => a.start.localeCompare(b.start)); g.soon.sort((a,b) => a.start.localeCompare(b.start)); g.past.sort((a,b) => b.start.localeCompare(a.start)); g.closed.sort((a,b) => b.start.localeCompare(a.start));
+  const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장 · 마감 필요', closed: '마감됨' };   // 마감(PC [마감] 버튼과 같은 closed)은 맨 아래
   const seg = `<div class="seg" id="whoSeg" style="margin-top:8px"><button data-w="mine" class="${w === 'mine' ? 'on' : ''}">내 출장</button><button data-w="all" class="${w === 'all' ? 'on' : ''}">전체</button></div>`;
   const VERLINE = () => `<div class="status verline">v${APP_VERSION}</div>`;
-  $('tripList').innerHTML = seg + (shown.length ? '' : `<div class="ghead">출장</div><div class="group"><div class="empty">${myName() ? `출장자가 "${esc(myName())}"인 출장이 없어요.` : ''}</div></div>`) + ['now','soon','past'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
+  $('tripList').innerHTML = seg + (shown.length ? '' : `<div class="ghead">출장</div><div class="group"><div class="empty">${myName() ? `출장자가 "${esc(myName())}"인 출장이 없어요.` : ''}</div></div>`) + ['now','soon','past','closed'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
     const co = tripCache(t.id).company || '';
     const per = t.start ? (() => { const a = pD(t.start), b = pD(t.end || t.start), n = Math.round((b - a) / 864e5) + 1; return `${fD(a)} ~ ${fD(b)} · ${n-1}박 ${n}일`; })() : '날짜 미정';
     const p = t.raw.prep || {}, its = todoItems(t), done = its.filter(x => x.done).length;
     return `<div class="cell press trow" data-id="${esc(t.id)}"><div class="body"><div class="t">${esc(t.code)} · ${esc(t.kind)}</div>
-      <div class="m">${[co, withRank(t.traveler), t.inspector].filter(Boolean).map(esc).join(' · ')}</div><div class="m">${per}${k !== 'past' && its.length ? ` · 할 일 ${done}/${its.length}` : ''}</div></div>
-      ${k === 'now' ? '<span class="badge">진행 중</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('')
+      <div class="m">${[co, withRank(t.traveler), t.inspector].filter(Boolean).map(esc).join(' · ')}</div><div class="m">${per}${(k === 'now' || k === 'soon') && its.length ? ` · 할 일 ${done}/${its.length}` : ''}</div></div>
+      ${k === 'now' ? '<span class="badge">진행 중</span>' : k === 'past' ? '<span class="badge due">● 마감 필요</span>' : k === 'closed' ? '<span class="badge done">마감</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('')
     + (w === 'mine' && hidden ? `<div class="gfoot">다른 사람 출장 ${hidden}건은 "전체"에서 볼 수 있어요.</div>` : '') + VERLINE();
   document.querySelectorAll('.trow').forEach(r => r.onclick = () => openTrip(r.dataset.id));
   document.querySelectorAll('#whoSeg button').forEach(b => b.onclick = () => {
@@ -338,7 +338,9 @@ function renderInfo(){
     <div class="wide"><div><div class="k">기간</div><div class="v">${a ? `${fD(a)} ~ ${fD(b)}` : '미정'}</div></div>${n ? `<span class="pill">${n-1}박 ${n}일</span>` : ''}</div>
     <div><div class="k">출장자</div><div class="v">${esc(withRank(t.traveler) || '-')}</div></div>
     <div><div class="k">검사원</div><div class="v">${esc(t.inspector || '-')}</div></div>
-`;
+` + (t.raw.closed ? `<div class="wide closebar"><span>마감됨 · ${esc(t.raw.closed.at ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date(t.raw.closed.at)) : '')} ${esc(t.raw.closed.by || '')}</span><button class="sbtn" id="closeBtn" data-on="">마감 풀기</button></div>`
+    : tripState(t) === 'past' ? `<div class="wide closebar due"><span>● 기한이 지났어요. 경비 · 영수증 정리 후 마감</span><button class="sbtn blue" id="closeBtn" data-on="1">마감</button></div>` : '');
+  if($('closeBtn')) $('closeBtn').onclick = () => setClosed(t, !!$('closeBtn').dataset.on);
   const its = todoItems(t), open = its.filter(x => !x.done), done = its.filter(x => x.done), pend = queue().some(x => x.type === 'todo' && x.tripId === t.id);
   $('todoHead').textContent = `출장 전 해야 할 일 · ${done.length}/${its.length}`;
   const label = x => x.steps && x.steps.length ? `<span class="chain">${x.steps.map((s, i) => `<span class="st ${x.done || i < x.n ? 'ok' : (i === x.n ? 'nx' : '')}" data-k="${esc(x.key)}" data-j="${i}">${esc(s)}</span>`).join('→')}</span>` : esc(x.text);
@@ -357,6 +359,19 @@ function renderInfo(){
   document.querySelectorAll('#todo .delx, #todoDone .delx').forEach(b => b.onclick = () => delTodo(b.dataset.k));
   document.querySelectorAll('.tdb').forEach(b => b.onclick = () => { const now = Date.now(); if(now - (+b.dataset.tap || 0) < 400){ b.dataset.tap = 0; editTodo(b.dataset.k); } else b.dataset.tap = now; });
 }
+/* 마감 · 풀기: ERP_TRIP 의 closed (PC [마감] 버튼과 같은 칸). 바로 저장하므로 인터넷 필요 */
+async function setClosed(t, on){
+  if(!(navigator.onLine && token())){ toast('인터넷이 연결되어 있을 때 할 수 있어요'); return; }
+  if(!confirm(on ? `${t.code} 출장을 마감할까요?\n마감하면 목록 맨 아래 「마감됨」으로 내려가요.` : `${t.code} 마감을 풀까요?`)) return;
+  const b = $('closeBtn'); if(b){ b.disabled = true; b.textContent = '저장 중…'; }
+  try{
+    const d = await rpc('close', { tripId: t.id, on, by: myName() });
+    if(d.closed) t.raw.closed = d.closed; else delete t.raw.closed; t.raw.rev = d.rev;
+    const c = store.json('han-trips', null); if(c){ const x = c.trips.find(y => y.id === t.id); if(x){ x.raw = t.raw; store.put('han-trips', c); } }
+    renderInfo(); toast(on ? '마감했어요' : '마감을 풀었어요');
+  }catch(e){ if(b){ b.disabled = false; b.textContent = on ? '마감' : '마감 풀기'; } toast('저장하지 못했어요: ' + (e.message || e)); }
+}
+
 /* 할 일: 삭제 · 수정 */
 function prepOf(t){ const p = t.raw.prep = t.raw.prep || {}; p.items = p.items || []; p.done = p.done || {}; p.step = p.step || {}; p.order = p.order || []; return p; }
 function delTodo(key){
@@ -598,9 +613,10 @@ function renderDocs(){
 }
 
 /* 경비 */
-const NODEC = ['KRW','JPY'];
-const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); return NODEC.includes(c) ? Math.round(n).toLocaleString('ko-KR') : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
-const inAmt = (v, c) => NODEC.includes(c) ? String(Math.round(v)) : Number(v).toFixed(2);
+/* 통화 소수점 (PC 검사·출장과 같음, 2026-12-06): 1단위가 큰 통화만 2자리, 나머지는 정수. 들어온 소수는 지우지 않는다 */
+const DEC2 = ['EUR','USD','GBP','CHF','CAD','AUD','SGD'];
+const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); const d = DEC2.includes(c) || n % 1 ? 2 : 0; return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: 2 }); };
+const inAmt = (v, c) => { const n = Number(v); return DEC2.includes(c) || n % 1 ? n.toFixed(2) : String(n); };
 function parseSms(txt){
   const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
   const s = lines.join(' ').replace(/\s+/g, ' ').trim(), r = {};
@@ -654,7 +670,7 @@ function addExpense(force){
   const amt = parseFloat(String($('f-x').value).replace(/,/g, ''));
   const bill = $('f-a').value === '__new' ? $('f-a2').value.trim() : $('f-a').value;
   if(!bill){ $('addMsg').innerHTML = '<div class="note err">청구처 업체명을 넣어 주세요.</div>'; return; }
-  const cur2 = $('f-u').value, amtN = NODEC.includes(cur2) ? Math.round(amt) : Math.round(amt * 100) / 100;
+  const cur2 = $('f-u').value, amtN = Math.round(amt * 100) / 100;
   const row = { a: bill, e: $('f-e').value, i: $('f-i').value.trim() || '-', m: $('f-m').value.trim(), u: cur2, x: amtN, ab: $('f-ab').value.trim() };
   if(!row.e || !row.m || isNaN(amt)){ $('addMsg').innerHTML = '<div class="note err">날짜 · 내역 · 금액은 꼭 넣어 주세요.</div>'; return; }
   if(!force){
@@ -695,7 +711,7 @@ function renderCosts(){
   $('costSort').textContent = costNewest ? '최신순 ↓' : '오래된순 ↑';
   $('costCount').textContent = `${costs.length}건`;
   $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell" data-i="${esc(r.qid ? 'q:' + r.qid : 'r:' + r.at)}"><div class="body"><div class="t">${esc(r.m)}</div>
-      <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending || r.editing ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}${r.err ? ' · <span style="color:var(--danger)">저장 실패</span>' : ''}</div></div>
+      <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending || r.editing ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}${r.err ? ' · <span style="color:var(--danger)">저장 실패</span>' : ''}</div>${r.pending ? '' : rcCardOf(r)}</div>
       <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
   swipeInit();
   const num = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n; };
@@ -703,12 +719,13 @@ function renderCosts(){
   costs.forEach(r => { const n = num(r.x); if(r.u) sum[r.u] = (sum[r.u] || 0) + n; krw += r.k ? num(r.k) : (r.u === 'KRW' ? n : 0); });
   const order = ['KRW','EUR','USD','JPY'], curList = Object.keys(sum).sort((a,b) => (order.indexOf(a) + 1 || 9) - (order.indexOf(b) + 1 || 9));
   $('sumBox').innerHTML = costs.length ? `<div class="cell" style="display:block"><div class="sumrow"><span class="t">원화 환산 <span class="hint">대략</span></span><span class="amt">₩${Math.round(krw).toLocaleString('ko-KR')}</span></div>
-    <div class="m curs">${curList.map(c => `<span>${esc(c)} ${fmtAmt(sum[c], c)}</span>`).join('')}</div></div>` : '<div class="empty">아직 기록된 경비가 없어요.</div>';
+    <div class="m curs">${curList.map(c => `<span>${esc(c)} ${fmtAmt(sum[c], c)}</span>`).join('')}</div>${(() => { const U = meta && meta.units, miss = U && U.length ? curList.filter(c => !U.includes(c)) : [];
+      return miss.length ? `<div class="uwarn">${esc(miss.join(' · '))} 은(는) 시트 「사용 합계」 표에 단위 줄이 없어 합계에 빠져요. 시트에서 단위 줄을 추가해 주세요.</div>` : ''; })()}</div>` : '<div class="empty">아직 기록된 경비가 없어요.</div>';
 }
 
 /* 경비 삭제: 왼쪽으로 밀기 */
 function closeSwipes(except){ document.querySelectorAll('.sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
-function swipeInit(){ bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); }
+function swipeInit(){ bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); bindRc('#costs'); }
 function bindSwipe(root, onDel, onTap){
   document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = ''; const SW = +f.parentNode.dataset.w || 84;
     f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -SW : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
@@ -723,6 +740,64 @@ function bindSwipe(root, onDel, onTap){
   if(onDel) document.querySelectorAll(root + ' .delx').forEach(b => b.onclick = () => onDel(b.dataset.i));
 }
 document.addEventListener('pointerdown', e => { if(e.target.closest('.delx,.starx')) return; closeSwipes(e.target.closest('.sw>.cell')); }, true);
+/* ---------- 영수증 파일 (PC 검사·출장과 같음, 2026-12-06) ----------
+   영수증 칸이 '-' 가 아닌 줄만: 파일이 있으면 카드(누르면 열기), 없으면 점선 붙이기 카드.
+   붙이기 = 경비 파일 옆 「<제목> 영수증」 폴더에 #번호_내역_통화금액.ext 로 올리고 영수증 칸(I)에 링크. 사진은 긴 변 1600px JPEG 로 줄여서 보냄.
+   형식 배지는 PC 사내 폴더 · 메일 첨부의 fileIcon · fileColor 를 그대로 옮김 */
+function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c])}
+function fileColor(type){const ext=type.toUpperCase();if(ext==='폴더'||ext==='DWG')return '#1D1D1F';if(ext==='PDF')return '#D94A4A';if(ext==='DXF')return '#3478D4';if(['XLSX','XLS'].includes(ext))return '#248A58';if(['DOCX','DOC'].includes(ext))return '#4267A9';if(['STEP','STP','IPT','IAM','IDW'].includes(ext))return '#8064B0';if(ext==='TXT')return '#0D9488';if(['ZIP','7Z'].includes(ext))return '#C78332';return '#6B7280'}
+function fileIcon(type){const color=fileColor(type);if(type==='폴더')return `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 9a3 3 0 0 1 3-3h8l3 3h9a3 3 0 0 1 3 3v14H3z" fill="#F4C963"/><path d="M3 13h26v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#EAB94D"/></svg>`;const label=escapeHtml(type==='파일'?'FILE':type.slice(0,4));return `<svg viewBox="0 0 32 36" fill="none" aria-hidden="true"><path d="M6 2h13l8 8v22a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="white" stroke="${color}" stroke-width="1.5"/><path d="M19 2v8h8" stroke="${color}" stroke-width="1.5"/><rect x="5" y="19" width="23" height="11" rx="3" fill="${color}"/><text x="16.5" y="26.7" fill="white" font-size="8" font-weight="700" text-anchor="middle">${label}</text></svg>`}
+const numbered = r => { const i = String(r.i || '').trim(); return !!i && i !== '-'; };
+const fileOf = r => (meta && meta.files && meta.files[r.at]) || null;
+
+function rcCardOf(r){
+  if(!numbered(r)) return '';
+  const no = String(r.i).replace(/^#/, ''), f = fileOf(r);
+  if(f){ const ext = (String(f.name).split('.').pop() || '').toUpperCase();
+    return `<button type="button" class="rc-card" data-rc-open="${esc(r.at)}" style="--fc:${fileColor(ext)}"><i class="fb">${fileIcon(ext)}</i><span class="nm"><b>${esc(f.name)}</b><small>영수증 #${esc(no)}${f.size ? ' · ' + fmtSize(f.size).replace(/(MB|KB|B)$/, ' $1') : ''}</small></span></button>`; }
+  return `<button type="button" class="rc-card add" data-rc-pick="${esc(r.at)}"><i class="plus">＋</i><span class="nm"><b>영수증 #${esc(no)} 붙이기</b><small>사진 찍기 · 파일 고르기</small></span></button>`;
+}
+function bindRc(root){
+  document.querySelectorAll(root + ' [data-rc-open]').forEach(b => b.onclick = e => { e.stopPropagation(); const r = costs.find(x => String(x.at) === b.dataset.rcOpen), f = r && fileOf(r); if(f) window.open(f.url, '_blank', 'noopener'); });
+  document.querySelectorAll(root + ' [data-rc-pick]').forEach(b => b.onclick = e => { e.stopPropagation(); const r = costs.find(x => String(x.at) === b.dataset.rcPick); if(r) pickRc(r); });
+}
+function pickRc(r){
+  if(!(navigator.onLine && token())){ toast('영수증은 인터넷이 연결되어 있을 때 올릴 수 있어요'); return; }
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*,application/pdf';
+  inp.onchange = () => { const f = inp.files && inp.files[0]; if(f) putRc(r, f); };
+  inp.click();
+}
+/* 사진은 긴 변 1600px JPEG 로 (보통 0.3MB 안팎). PDF 는 그대로(20MB 까지) */
+function shrink(file){
+  if(!/^image\//.test(file.type) || /gif/.test(file.type)) return Promise.resolve(file);
+  return new Promise(ok => { const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      c.toBlob(b => ok(b ? new File([b], 'receipt.jpg', { type: 'image/jpeg' }) : file), 'image/jpeg', 0.85); };
+    img.onerror = () => { URL.revokeObjectURL(u); ok(file); }; img.src = u; });
+}
+const toB64 = blob => new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1] || ''); fr.onerror = () => no(fr.error); fr.readAsDataURL(blob); });
+async function putRc(r, file){
+  const t = cur, ext = (file.name.split('.').pop() || '').toLowerCase();
+  if(!/^image\//.test(file.type) && ext !== 'pdf'){ toast('사진이나 PDF만 붙일 수 있어요'); return; }
+  if(file.size > 20 * 1024 * 1024 && !/^image\//.test(file.type)){ toast('PDF는 20MB 까지예요'); return; }
+  toast('영수증 올리는 중…');
+  try{
+    const f = await shrink(file), name = f.type === 'image/jpeg' ? 'receipt.jpg' : (f.name || file.name);
+    const d = await rpc('receipt', { id: meta.id, tab: meta.tab, row: r.at, match: { m: r.m, x: r.x, ab: r.ab }, name, mime: f.type || file.type, data: await toB64(f) });
+    if(cur !== t) return;
+    meta.files = meta.files || {}; meta.files[r.at] = d.f; saveTripCache(t.id, { meta });
+    closeSheet(); renderCosts(); toast(`붙였어요 · ${d.f.name}`);
+  }catch(e){ toast('붙이지 못했어요: ' + (e.message || e)); }
+}
+async function detachRc(r){
+  const t = cur; $('rcDel').disabled = true; $('rcMsg').textContent = '떼는 중…';
+  try{
+    await rpc('receiptDel', { id: meta.id, tab: meta.tab, row: r.at, match: { m: r.m, x: r.x, ab: r.ab } });
+    if(cur !== t) return;
+    if(meta.files) delete meta.files[r.at]; saveTripCache(t.id, { meta }); closeSheet(); renderCosts(); toast('영수증 파일을 뗐어요');
+  }catch(e){ $('rcDel').disabled = false; $('rcMsg').textContent = '떼지 못했어요: ' + (e.message || e); }
+}
 function askDelCost(at, qid){
   const r = costs.find(x => qid ? x.qid === qid : String(x.at) === at); if(!r) return;
   if(!r.pending && !(navigator.onLine && token())){ closeSwipes(); toast('인터넷이 연결되어 있을 때 지울 수 있어요'); return; }
@@ -751,15 +826,18 @@ function editCost(id){
     <div class="cell"><span class="body">단위</span><select id="ce-u">${opt(units, r.u)}</select></div>
     <div class="cell"><span class="body">금액</span><input id="ce-x" inputmode="decimal" value="${esc(String(r.x).replace(/,/g, ''))}"></div>
     <div class="cell"><span class="body">결제</span><input id="ce-ab" value="${esc(r.ab)}"></div></div>
+    ${r.pending ? '' : `<div class="ghead">영수증 파일</div><div class="rcbox">${rcCardOf(r) || '<div class="gfoot" style="margin:0">영수증 칸에 번호를 넣고 저장하면 파일을 붙일 수 있어요.</div>'}${fileOf(r) ? `<div class="rcbtns"><button class="sbtn" data-rc-open="${esc(r.at)}">열기</button><button class="sbtn" data-rc-pick="${esc(r.at)}">바꾸기</button><button class="sbtn red" id="rcDel">떼기</button></div>` : ''}</div><div class="gfoot" id="rcMsg">드라이브 「${esc(meta ? meta.title : '경비 파일')} 영수증」 폴더에 #번호_내역_통화금액 이름으로 저장하고 영수증 칸에 링크를 걸어요. PC와 같은 폴더예요.</div>`}
     <div class="gfoot">${r.pending ? '아직 시트에 올라가지 않은 경비예요. 올라갈 내용을 고쳐요.' : `경비 내역서 ${esc(r.at)}행의 7칸만 다시 저장해요. 수식 칸과 문자 원문 메모는 그대로예요.`}</div>
     <button class="pbtn" id="ceSave">저장</button>`);
+  bindRc('#sheetBody');
+  if($('rcDel')) $('rcDel').onclick = () => { const b = $('rcDel'); if(!b.dataset.sure){ b.dataset.sure = '1'; b.textContent = '정말 떼기'; $('rcMsg').innerHTML = '<span style="color:var(--danger)">영수증 칸 링크를 지우고 파일은 드라이브 휴지통으로 보내요. 영수증 번호는 그대로예요.</span>'; return; } detachRc(r); };
   const a = $('ce-a'); a.onchange = () => { $('ce-a2w').style.display = a.value === '__new' ? '' : 'none'; a.className = a.value === 'SSEN' ? 'ssen' : 'client'; };
   $('ceSave').onclick = () => {
     let bill = a.value === '__new' ? $('ce-a2').value.trim() : a.value; if(!bill){ toast('청구처를 넣어 주세요'); return; }
     if(a.value === '__new'){ const L = customBills(); if(!L.includes(bill)){ L.push(bill); store.put('han-billto', L); } }
     const u = $('ce-u').value, xv = Number($('ce-x').value.replace(/[^\d.-]/g, ''));
     if(!$('ce-m').value.trim() || isNaN(xv)){ toast('내역과 금액을 확인해 주세요'); return; }
-    const row = { a: bill, e: $('ce-e').value, i: $('ce-i').value.trim() || '-', m: $('ce-m').value.trim(), u, x: (u === 'EUR' || u === 'USD') ? xv.toFixed(2) : String(Math.round(xv)), ab: $('ce-ab').value.trim() };
+    const row = { a: bill, e: $('ce-e').value, i: $('ce-i').value.trim() || '-', m: $('ce-m').value.trim(), u, x: inAmt(xv, u), ab: $('ce-ab').value.trim() };
     if(r.pending){
       const q = queue(), op = q.find(x => x.qid === r.qid); if(op){ op.row = row; saveQueue(q); }
     } else {
