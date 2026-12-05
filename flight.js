@@ -107,6 +107,30 @@
     }
     return H.name && H.inDate && H.outDate ? H : null;
   }
+  // 렌터카 예약 확정 메일(트립닷컴 · 렌탈카닷컴) → 인수/반납
+  function parseCar(text, subject){
+    const raw = String(text || '').replace(/[​-‏‪-‮⁠﻿]/g, '').replace(/ /g, ' ');
+    if(!/렌터카|렌트카|car rental|rental car|rentalcars/i.test(raw + ' ' + (subject || ''))) return null;
+    const L = raw.split(/\n/).map(x => x.replace(/[\t ]+/g, ' ').trim()).filter(Boolean);
+    const after = (re, n) => { const i = L.findIndex(l => re.test(l)); return i < 0 ? '' : (L[i + (n || 1)] || ''); };
+    const dt = s => { const m = String(s).match(/(\d{4})-(\d{2})-(\d{2})\s*(\d{1,2}:\d{2})?/); return m ? { d: `${m[1]}-${m[2]}-${m[3]}`, t: (m[4] || '').padStart(5, '0') } : null; };
+    const C = { conf: '', car: '', pick: null, drop: null, pickLoc: '', pickAddr: '', pickTel: '', dropLoc: '', dropAddr: '' };
+    C.conf = (raw.match(/예약번호[:\s]*([\d]{8,})/) || raw.match(/(?:Booking|Reservation) (?:number|reference)[:\s#]*([A-Z0-9-]{6,})/i) || [])[1] || '';
+    C.car = after(/^차량 모델 정보$/) || ((raw.match(/이용하실 (.+?)\s*예약이 확정/) || [])[1] || '');
+    C.pick = dt(after(/^인수 시간:?$/)) || dt((raw.match(/인수:\s*([\d-]+ [\d:]+)/) || [])[1] || '');
+    C.drop = dt(after(/^반납일시:?$/)) || dt((raw.match(/반납:\s*([\d-]+ [\d:]+)/) || [])[1] || '');
+    const blk = (lab, k) => { const i = L.findIndex(l => new RegExp('^' + lab + ':?$').test(l)); if(i < 0) return; C[k + 'Loc'] = L[i + 1] || ''; for(let j = i + 2; j < Math.min(L.length, i + 6); j++){ if(/^\+?[\d][\d\s-]{6,}$/.test(L[j])) C[k + 'Tel'] = L[j]; else if(/\d/.test(L[j]) && /,/.test(L[j]) && !/영업|open/i.test(L[j])) { C[k + 'Addr'] = L[j]; break; } } };
+    blk('인수지점', 'pick'); blk('반납지점', 'drop');
+    return C.pick && C.drop ? C : null;
+  }
+  function carEvents(C, opt){
+    opt = opt || {}; if(!C) return [];
+    const base = { mailUrl: opt.mailUrl || '', booking: C.conf ? `car:${C.conf}` : '', attachments: opt.attachments || [], kind: 'car', hotel: C.car };
+    return [
+      Object.assign({ date: C.pick.d, time: C.pick.t || '', title: '렌트카 인수', hint: C.pickLoc, detail: [C.car, C.pickLoc, C.pickAddr, C.pickTel, C.conf ? `예약번호 ${C.conf}` : ''].filter(Boolean).join(' · ') }, base),
+      Object.assign({ date: C.drop.d, time: C.drop.t || '', title: '렌트카 반납', hint: C.dropLoc, detail: [C.car, C.dropLoc, C.dropAddr].filter(Boolean).join(' · ') }, base, { attachments: [] })
+    ];
+  }
   function hotelEvents(H, opt){
     opt = opt || {}; if(!H) return [];
     const base = { mailUrl: opt.mailUrl || '', booking: H.conf ? `hotel:${H.conf}` : '', attachments: opt.attachments || [], kind: 'hotel', hotel: H.name };
@@ -147,6 +171,6 @@
     });
     return res;
   }
-  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, legEvents, layovers, airportCode: code };
+  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, parseCar, carEvents, legEvents, layovers, airportCode: code };
   if(typeof module !== 'undefined' && module.exports) module.exports = api; else root.HanFlight = api;
 })(typeof window !== 'undefined' ? window : globalThis);
