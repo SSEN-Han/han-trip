@@ -223,3 +223,14 @@ html,body{max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
 /* v1.2.9 */
 .gsel{margin-top:6px;font-size:15px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);max-width:100%}
 .cgrp .ghd{background:var(--surface-2)}
+
+/* v1.2.14 할 일: 한 줄 · 밀기(☆기본/삭제) · 버전 */
+#todo .cell .t,#todoDone .cell .t{white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+#todo .cell .t::-webkit-scrollbar,#todoDone .cell .t::-webkit-scrollbar{display:none}
+#todo .chain,#todoDone .chain{flex-wrap:nowrap;display:inline-flex}
+#todo .chain span,#todoDone .chain span{white-space:nowrap}
+.sw.two .delx{width:72px;font-size:13px;line-height:1.3}
+.sw .starx{position:absolute;right:72px;top:0;bottom:0;width:72px;border:0;background:#a2790d;color:#fff;font-size:13px;line-height:1.3}
+.tstar{color:#ffcc00;font-size:12px;margin-left:6px}
+.tdb{user-select:none;-webkit-user-select:none}
+.verline{justify-content:center;margin:28px 16px 8px}
