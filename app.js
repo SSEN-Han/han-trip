@@ -1,7 +1,8 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.2.13';
+const APP_VERSION = '1.2.14';
+const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
@@ -26,7 +27,7 @@ function kstNow(){ const d = new Date(Date.now() + 9*3600e3); return d.toISOStri
 
 /* ---------- 연결 (Apps Script 중계 주소 + 연결 키, 폰에만 저장) ---------- */
 const conn = () => store.json('han-conn', null);
-function token(){ const c = conn(); return c && c.url && c.key ? c : null; }
+function token(){ if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? c : null; }
 function takeConnectLink(){
   const m = location.hash.match(/connect=([^&]+)/); if(!m) return;
   try{ const [url, key] = decodeURIComponent(m[1]).split('|'); if(/^https:\/\/script\.google\.com\//.test(url) && key) { store.put('han-conn', { url, key }); setTimeout(() => toast('연결했어요'), 300); } }catch(e){}
@@ -35,6 +36,7 @@ function takeConnectLink(){
 function login(){ openConnect(); }
 class NeedLogin extends Error {}
 async function rpc(action, args = {}){
+  if(DEMO) return window.HAN_DEMO.rpc(action, args);
   const c = token(); if(!c) throw new NeedLogin();
   const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: c.key, action }, args)) });
   if(!r.ok){ const e = new Error('HTTP ' + r.status); e.status = r.status >= 500 ? r.status : 503; throw e; }
@@ -132,6 +134,7 @@ async function flush(){
       try{
         if(op.type === 'expense') op.result = await writeExpense(op);
         else if(op.type === 'todo') await writeTodo(op);
+        else if(op.type === 'tpl'){ if(queue().some(x => x.type === 'tpl' && x.qid > op.qid)){ saveQueue(queue().filter(x => x.qid !== op.qid)); continue; } await rpc('tpl', { op: 'set', name: op.name, items: op.items }); }
         else if(op.type === 'event'){ const r = await rpc('event', { tripId: op.tripId, op: op.action, match: op.match, ev: op.ev }); const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.events){ tr.raw.events = r.events; tr.rev = r.rev; } }
         else if(op.type === 'editExpense') await rpc('editExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match, data: op.row });
         else if(op.type === 'delExpense') await rpc('delExpense', { id: op.meta.id, tab: op.meta.tab, row: op.at, match: op.match });
@@ -155,7 +158,7 @@ async function writeExpense(op){
   return r.row;
 }
 async function writeTodo(op){
-  const r = await rpc('todo', { tripId: op.tripId, op: op.action, k: op.key, done: op.done, n: op.n, item: op.item });
+  const r = await rpc('todo', { tripId: op.tripId, op: op.action, k: op.key, done: op.done, n: op.n, item: op.item, items: op.items, keys: op.keys });
   const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.prep){ tr.raw.prep = r.prep; tr.rev = r.rev; }
 }
 
@@ -217,7 +220,8 @@ function opText(op){
   if(op.type === 'expense' || op.type === 'editExpense') d = `${op.row.m} · ${fmtAmt(op.row.x, op.row.u)} ${op.row.u}`;
   else if(op.type === 'delExpense') d = `${op.match.m} · ${op.at}행`;
   else if(op.type === 'event') d = `${{ add: '추가', edit: '수정', del: '삭제' }[op.action] || ''} · ${(op.ev || op.match || {}).title || ''}`;
-  else if(op.type === 'todo') d = op.item ? `추가 · ${op.item.title || (op.item.steps || []).join(' > ')}` : `${op.action === 'step' ? '단계' : '체크'} 변경`;
+  else if(op.type === 'todo') d = op.action === 'addMany' ? `기본 할 일 ${op.items.length}개 추가` : op.action === 'delMany' ? '기본 할 일 되돌리기' : op.action === 'del' ? '삭제' : op.item ? `${op.action === 'edit' ? '수정' : '추가'} · ${op.item.title || (op.item.steps || []).join(' > ')}` : `${op.action === 'step' ? '단계' : '체크'} 변경`;
+  else if(op.type === 'tpl') d = `내 기본 할 일 ${op.items.length}개 저장`;
   return { name: OPNAME[op.type] || op.type, code, d };
 }
 function openQueue(){
@@ -264,6 +268,7 @@ function renderList(){
   g.now.sort((a,b) => a.start.localeCompare(b.start)); g.soon.sort((a,b) => a.start.localeCompare(b.start)); g.past.sort((a,b) => b.start.localeCompare(a.start));
   const lab = { now: '진행 중', soon: '다가오는 출장', past: '지난 출장' };
   const seg = `<div class="seg" id="whoSeg" style="margin-top:8px"><button data-w="mine" class="${w === 'mine' ? 'on' : ''}">내 출장</button><button data-w="all" class="${w === 'all' ? 'on' : ''}">전체</button></div>`;
+  const VERLINE = () => `<div class="status verline">v${APP_VERSION}</div>`;
   $('tripList').innerHTML = seg + (shown.length ? '' : `<div class="ghead">출장</div><div class="group"><div class="empty">${myName() ? `출장자가 "${esc(myName())}"인 출장이 없어요.` : ''}</div></div>`) + ['now','soon','past'].filter(k => g[k].length).map(k => `<div class="ghead">${lab[k]} · ${g[k].length}</div><div class="group">${g[k].map(t => {
     const co = tripCache(t.id).company || '';
     const per = t.start ? (() => { const a = pD(t.start), b = pD(t.end || t.start), n = Math.round((b - a) / 864e5) + 1; return `${fD(a)} ~ ${fD(b)} · ${n-1}박 ${n}일`; })() : '날짜 미정';
@@ -271,7 +276,7 @@ function renderList(){
     return `<div class="cell press trow" data-id="${esc(t.id)}"><div class="body"><div class="t">${esc(t.code)} · ${esc(t.kind)}</div>
       <div class="m">${[co, withRank(t.traveler), t.inspector].filter(Boolean).map(esc).join(' · ')}</div><div class="m">${per}${k !== 'past' && its.length ? ` · 할 일 ${done}/${its.length}` : ''}</div></div>
       ${k === 'now' ? '<span class="badge">진행 중</span>' : ''}<span class="chev">›</span></div>`; }).join('')}</div>`).join('')
-    + (w === 'mine' && hidden ? `<div class="gfoot">다른 사람 출장 ${hidden}건은 "전체"에서 볼 수 있어요.</div>` : '');
+    + (w === 'mine' && hidden ? `<div class="gfoot">다른 사람 출장 ${hidden}건은 "전체"에서 볼 수 있어요.</div>` : '') + VERLINE();
   document.querySelectorAll('.trow').forEach(r => r.onclick = () => openTrip(r.dataset.id));
   document.querySelectorAll('#whoSeg button').forEach(b => b.onclick = () => {
     if(b.dataset.w === 'mine' && !myName()){ toast('설정에서 내 이름을 먼저 넣어 주세요'); $('setBtn').onclick(); return; }
@@ -291,6 +296,7 @@ function openTrip(id){
   document.body.classList.remove('listmode'); $('v-list').classList.remove('on'); $('v-trip').classList.add('on'); $('navLeft').style.display = '';
   closedDays.clear(); clearSms(); dlState = null;
   fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
+  tplBan = null; applyTpl(cur);
   renderInfo(); renderPlan(); renderDocs(); renderCosts(); buildBillTo(); showTab('info');
   if(!('note' in c) && token()) loadTripDetail(cur, true);
 }
@@ -336,13 +342,71 @@ function renderInfo(){
   const its = todoItems(t), open = its.filter(x => !x.done), done = its.filter(x => x.done), pend = queue().some(x => x.type === 'todo' && x.tripId === t.id);
   $('todoHead').textContent = `출장 전 해야 할 일 · ${done.length}/${its.length}`;
   const label = x => x.steps && x.steps.length ? `<span class="chain">${x.steps.map((s, i) => `<span class="st ${x.done || i < x.n ? 'ok' : (i === x.n ? 'nx' : '')}" data-k="${esc(x.key)}" data-j="${i}">${esc(s)}</span>`).join('→')}</span>` : esc(x.text);
-  const cell = x => `<label class="cell${x.done ? ' done' : ''}"><input type="checkbox" class="chk" data-k="${esc(x.key)}"${x.done ? ' checked' : ''}><div class="body"><div class="t">${label(x)}</div></div>${x.tag && !x.done ? `<span class="pill" style="background:var(--secondary-tint);color:var(--secondary)">${esc(x.tag)}</span>` : ''}</label>`;
+  const inT = x => tplHas(x), W2 = 144;
+  const cell = x => `<div class="sw two" data-w="${W2}"><button class="starx" data-k="${esc(x.key)}">${inT(x) ? '★<br>기본 빼기' : '☆<br>기본 추가'}</button><button class="delx" data-k="${esc(x.key)}">🗑<br>삭제</button><div class="cell${x.done ? ' done' : ''}"><input type="checkbox" class="chk" data-k="${esc(x.key)}"${x.done ? ' checked' : ''}><div class="body tdb" data-k="${esc(x.key)}"><div class="t">${label(x)}${inT(x) ? '<span class="tstar">★</span>' : ''}</div></div>${x.tag && !x.done ? `<span class="pill" style="background:var(--secondary-tint);color:var(--secondary)">${esc(x.tag)}</span>` : ''}</div></div>`;
+  $('tplBan').innerHTML = tplBan === t.id ? `<div class="note" style="display:flex;gap:8px;align-items:center;margin:10px 16px 0">⭐ 내 기본 할 일 ${tplN}개를 넣었어요<a href="#" id="tplUndo" style="margin-left:auto;color:var(--primary)">되돌리기</a></div>` : '';
+  if($('tplUndo')) $('tplUndo').onclick = e => { e.preventDefault(); undoTpl(); };
   $('todo').innerHTML = open.map(cell).join('') || `<div class="empty">${its.length ? '모두 완료했어요 👍' : '할 일이 없어요.'}</div>`;
   $('doneBox').hidden = !done.length; $('todoDone').innerHTML = done.map(cell).join(''); $('todoDone').hidden = !showDone;
   $('doneTogT').textContent = `완료 ${done.length}개`; $('doneTog').classList.toggle('open', showDone);
   $('doneFoot').innerHTML = C.WRITE_TODO ? (pend ? '<span style="color:var(--warning)">● 아직 올리지 못했어요 · 연결되면 저장</span>' : '<span style="color:var(--success)">● PC(ERP)와 같은 목록</span>') : '';
   document.querySelectorAll('#todo .chk, #todoDone .chk').forEach(c => c.onchange = () => setTodo(c.dataset.k, c.checked));
   document.querySelectorAll('.chain .st').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); tapStep(b.dataset.k, +b.dataset.j); });
+  bindSwipe('#todo', null, null); bindSwipe('#todoDone', null, null);
+  document.querySelectorAll('#todo .starx, #todoDone .starx').forEach(b => b.onclick = () => toggleTpl(b.dataset.k));
+  document.querySelectorAll('#todo .delx, #todoDone .delx').forEach(b => b.onclick = () => delTodo(b.dataset.k));
+  document.querySelectorAll('.tdb').forEach(b => b.onclick = () => { const now = Date.now(); if(now - (+b.dataset.tap || 0) < 400){ b.dataset.tap = 0; editTodo(b.dataset.k); } else b.dataset.tap = now; });
+}
+/* 할 일: 삭제 · 수정 */
+function prepOf(t){ const p = t.raw.prep = t.raw.prep || {}; p.items = p.items || []; p.done = p.done || {}; p.step = p.step || {}; p.order = p.order || []; return p; }
+function delTodo(key){
+  const p = prepOf(cur); p.items = p.items.filter(x => x.id !== key); p.order = p.order.filter(k => k !== key); delete p.done[key]; delete p.step[key];
+  if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'del', key });
+  renderInfo(); toast('이번 출장에서 지웠어요 (기본 목록은 그대로)');
+}
+function editTodo(key){
+  const x = todoItems(cur).find(y => y.key === key); if(!x) return;
+  const v = x.steps && x.steps.length ? x.steps.join(' > ') : x.text;
+  openSheet('할 일 수정', `<div class="group"><label class="cell"><input id="tdEdit" style="text-align:left" value="${esc(v)}"></label></div>
+    <div class="gfoot">단계는 <b>&gt;</b> 로 나눠요. 예: 통역공고 &gt; 컨텍</div><button class="pbtn" id="tdSave">저장</button>`);
+  setTimeout(() => $('tdEdit').focus(), 50);
+  $('tdSave').onclick = () => {
+    const nv = $('tdEdit').value.trim(); if(!nv){ closeSheet(); return; }
+    const parts = nv.split('>').map(s => s.trim()).filter(Boolean), item = parts.length > 1 ? { title: '', steps: parts } : { title: nv, steps: null };
+    const p = prepOf(cur), it = p.items.find(y => y.id === key);
+    if(it){ it.title = item.title; if(item.steps) it.steps = item.steps; else delete it.steps; if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'edit', key, item }); }
+    else { const nu = Object.assign({ id: newId(), group: 'todo' }, item.steps ? item : { title: nv }); p.order = p.order.map(k => k === key ? nu.id : k); p.items.push(nu);
+      if(C.WRITE_TODO){ enqueue({ type: 'todo', tripId: cur.id, action: 'del', key }); enqueue({ type: 'todo', tripId: cur.id, action: 'add', item: nu }); } }
+    closeSheet(); renderInfo();
+  };
+}
+const newId = () => crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+/* 내 기본 할 일 (사람별 · 시트 [기본할일] 탭) */
+const tplList = () => (store.json('han-tpl', null) || { items: [] }).items || [];
+const tplSig = x => x.steps && x.steps.length ? x.steps.join('>') : String(x.text || x.title || '');
+const tplHas = x => tplList().some(y => tplSig(y) === tplSig(x));
+function saveTpl(items){ store.put('han-tpl', { name: myName(), items }); if(myName()) enqueue({ type: 'tpl', name: myName(), items }); }
+function toggleTpl(key){
+  if(!myName()){ toast('설정에서 내 이름을 먼저 넣어 주세요'); return; }
+  const x = todoItems(cur).find(y => y.key === key); if(!x) return;
+  const L = tplList(), sig = tplSig(x);
+  if(L.some(y => tplSig(y) === sig)){ saveTpl(L.filter(y => tplSig(y) !== sig)); toast('내 기본 목록에서 뺐어요'); }
+  else { saveTpl(L.concat([x.steps && x.steps.length ? { title: '', steps: x.steps } : { title: x.text }])); toast('내 기본 목록에 추가했어요 · 다음 출장부터 들어가요'); }
+  closeSwipes(); renderInfo();
+}
+let tplBan = null, tplN = 0, tplIds = [];
+function applyTpl(t){
+  if(!C.WRITE_TODO || !isMine(t) || tripState(t) === 'past') return;
+  const p = prepOf(t), L = tplList(); if(p.tplApplied || todoItems(t).length || !L.length) return;
+  const items = L.map(x => Object.assign({ id: newId(), group: 'todo' }, x.steps && x.steps.length ? { title: '', steps: x.steps.slice() } : { title: x.title }));
+  p.items = p.items.concat(items); p.tplApplied = true;
+  enqueue({ type: 'todo', tripId: t.id, action: 'addMany', items });
+  tplBan = t.id; tplN = items.length; tplIds = items.map(x => x.id);
+}
+function undoTpl(){
+  const p = prepOf(cur); p.items = p.items.filter(x => !tplIds.includes(x.id));
+  enqueue({ type: 'todo', tripId: cur.id, action: 'delMany', keys: tplIds });
+  tplBan = null; renderInfo(); toast('되돌렸어요');
 }
 let showDone = false;
 $('doneTog').onclick = () => { showDone = !showDone; renderInfo(); };
@@ -365,7 +429,7 @@ function setTodo(key, on){
 function addTodo(){
   const v = $('todoNew').value.trim(); if(!v) return;
   const parts = v.split('>').map(x => x.trim()).filter(Boolean);
-  const item = Object.assign({ id: (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)), group: 'todo' }, parts.length > 1 ? { title: '', steps: parts } : { title: v });
+  const item = Object.assign({ id: newId(), group: 'todo' }, parts.length > 1 ? { title: '', steps: parts } : { title: v });
   const p = cur.raw.prep = cur.raw.prep || {}; (p.items = p.items || []).push(item);
   if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'add', item });
   $('todoNew').value = ''; renderInfo();
@@ -646,19 +710,19 @@ function renderCosts(){
 function closeSwipes(except){ document.querySelectorAll('.sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
 function swipeInit(){ bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); }
 function bindSwipe(root, onDel, onTap){
-  document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = '';
-    f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -84 : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
+  document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = ''; const SW = +f.parentNode.dataset.w || 84;
+    f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -SW : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
     f.onpointermove = e => { if(x0 == null) return; const ddx = e.clientX - x0, ddy = e.clientY - y0;
       if(!lock){ if(Math.abs(ddx) < 6 && Math.abs(ddy) < 6) return; lock = Math.abs(ddx) > Math.abs(ddy) ? 'x' : 'y'; }
-      if(lock !== 'x') return; f.dataset.d = '1'; dx = Math.min(0, Math.max(-84, ddx + (f.dataset.o ? -84 : 0))); f.style.transform = `translateX(${dx}px)`; };
+      if(lock !== 'x') return; f.dataset.d = '1'; dx = Math.min(0, Math.max(-SW, ddx + (f.dataset.o ? -SW : 0))); f.style.transform = `translateX(${dx}px)`; };
     f.onpointerup = e => { if(x0 == null) return; x0 = null; f.style.transition = ''; delete f.dataset.d;
       if(!lock){ if(onTap && !f.dataset.o && !e.target.closest('a,button')) onTap(f.dataset.i); return; }
-      if(lock !== 'x') return; const o = dx < -40; f.style.transform = o ? 'translateX(-84px)' : ''; f.dataset.o = o ? '1' : ''; };
-    f.onpointercancel = () => { x0 = null; delete f.dataset.d; f.style.transition = ''; f.style.transform = f.dataset.o ? 'translateX(-84px)' : ''; };
+      if(lock !== 'x') return; const o = dx < -40; f.style.transform = o ? `translateX(${-SW}px)` : ''; f.dataset.o = o ? '1' : ''; };
+    f.onpointercancel = () => { x0 = null; delete f.dataset.d; f.style.transition = ''; f.style.transform = f.dataset.o ? `translateX(${-SW}px)` : ''; };
   });
   if(onDel) document.querySelectorAll(root + ' .delx').forEach(b => b.onclick = () => onDel(b.dataset.i));
 }
-document.addEventListener('pointerdown', e => { if(e.target.closest('.delx')) return; closeSwipes(e.target.closest('.sw>.cell')); }, true);
+document.addEventListener('pointerdown', e => { if(e.target.closest('.delx,.starx')) return; closeSwipes(e.target.closest('.sw>.cell')); }, true);
 function askDelCost(at, qid){
   const r = costs.find(x => qid ? x.qid === qid : String(x.at) === at); if(!r) return;
   if(!r.pending && !(navigator.onLine && token())){ closeSwipes(); toast('인터넷이 연결되어 있을 때 지울 수 있어요'); return; }
@@ -718,6 +782,9 @@ $('setBtn').onclick = () => {
   openSheet('설정', `<div class="ghead">내 이름</div>
     <div class="group"><label class="cell"><span class="lab">이름</span><input id="myName" placeholder="예: 한병웅" value="${esc(myName())}"></label></div>
     <div class="gfoot">"내 출장"은 출장자가 이 이름인 출장만 보여요.</div>
+    <div class="ghead">내 기본 할 일</div><div class="group" id="tplBox"></div>
+    <div class="group" style="margin-top:8px"><div class="cell"><input id="tplNew" style="text-align:left" placeholder="항목 추가 (단계는 > 로 구분)"><button class="sbtn" id="tplAdd">추가</button></div></div>
+    <div class="gfoot">내가 출장자인 새 출장을 처음 열면 자동으로 들어가요. 시트 [기본할일] 탭에 저장돼요.</div>
     <div class="ghead"><span>저장 공간 · <b id="stTot" style="color:var(--ink)">계산 중</b></span></div>
     <div class="stbar" id="stBar"></div><div class="legend" id="stLeg"></div>
     <div class="ghead">출장별 PDF</div><div class="group" id="stList"><div class="empty">계산 중…</div></div>
@@ -735,12 +802,19 @@ $('setBtn').onclick = () => {
     <div class="ver">SSEN출장 v${APP_VERSION} · 새로고침하면 새 버전을 확인해요</div>`);
   document.querySelectorAll('#sheetBody [data-mode]').forEach(b => b.onclick = () => { store.set('han-theme', b.dataset.mode); applyTheme(); });
   $('myName').addEventListener('change', () => { store.set('han-myname', $('myName').value.trim()); if(!cur) renderList(); });
-  renderStorage();
+  renderStorage(); renderTplBox();
+  $('tplAdd').onclick = () => { const v = $('tplNew').value.trim(); if(!v) return; if(!myName()){ toast('내 이름을 먼저 넣어 주세요'); return; } const p = v.split('>').map(x => x.trim()).filter(Boolean); saveTpl(tplList().concat([p.length > 1 ? { title: '', steps: p } : { title: v }])); $('tplNew').value = ''; renderTplBox(); };
   $('relog').onclick = () => openConnect();
   if($('dropErr')) $('dropErr').onclick = () => { saveQueue(queue().filter(x => !x.error)); closeSheet(); renderStatus(); };
   applyTheme();
 };
 
+function renderTplBox(){
+  const L = tplList();
+  $('tplBox').innerHTML = L.length ? L.map((x, i) => `<div class="cell"><div class="body">${x.steps && x.steps.length ? x.steps.map(esc).join(' → ') : esc(x.title)}</div><button class="sbtn tplUp" data-i="${i}"${i ? '' : ' disabled'}>↑</button><button class="sbtn tplDel" data-i="${i}" style="color:var(--danger)">✕</button></div>`).join('') : '<div class="empty">할 일 줄을 왼쪽으로 밀어 ☆ 기본 추가를 누르거나, 아래에서 추가하세요.</div>';
+  document.querySelectorAll('.tplDel').forEach(b => b.onclick = () => { saveTpl(tplList().filter((_, i) => i !== +b.dataset.i)); renderTplBox(); });
+  document.querySelectorAll('.tplUp').forEach(b => b.onclick = () => { const L = tplList(), i = +b.dataset.i; [L[i-1], L[i]] = [L[i], L[i-1]]; saveTpl(L); renderTplBox(); });
+}
 function openConnect(){
   const c = conn() || {};
   openSheet('연결', `<div class="ghead">Apps Script 주소</div><div class="group"><label class="cell"><input id="cUrl" style="text-align:left" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></label></div>
@@ -793,6 +867,7 @@ async function sync(manual){
   if(syncing) return; syncing = true; lastErr = ''; renderStatus();
   try{
     trips = await loadTrips(); await flush();
+    if(myName() && !queue().some(x => x.type === 'tpl')){ try{ const T = await rpc('tpl', { op: 'get', name: myName() }); if(T && T.items) store.put('han-tpl', { name: myName(), items: T.items }); }catch(e){ if(e instanceof NeedLogin) throw e; } }
     if(cur){ const t = trips.find(x => x.id === cur.id); if(t){ cur = t; renderInfo(); renderPlan(true); renderDocs(); } }
     else renderList();
     if(manual) toast('최신으로 맞췄어요');
@@ -819,7 +894,7 @@ const activeTrips = () => trips.filter(t => !t.end || t.end >= td0());
 function tripsForDate(d){ const day = 864e5, x = pD(d); return activeTrips().filter(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
 /* 예약 메일 → 출장: 날짜가 맞는 출장이 1개면 그것, 여러 개면 메일 주인(=나)이 출장자인 것, 그래도 여러 개면 직접 선택 */
 function resolveTrip(dates){ const L = [...new Set(dates.flatMap(d => tripsForDate(d)))]; if(L.length <= 1) return { t: L[0] || null, opts: L }; const mine = L.filter(isMine); return { t: mine.length === 1 ? mine[0] : null, opts: mine.length ? mine.concat(L.filter(x => !mine.includes(x))) : L }; }
-function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)) || (e.kind === 'hotel' && x.title === e.title))); }
+function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)) || ((e.kind === 'hotel' || e.kind === 'car') && x.title === e.title))); }
 let fetching = false;
 async function fetchAll(){
   if(!token()){ login(); return; }
@@ -862,7 +937,8 @@ async function fetchAll(){
         const fromBody = HanFlight.parseFlights(m.body || '');
         if(fromBody.legs.length > parsed.legs.length) parsed = fromBody;
         if(parsed.legs.length) HanFlight.legEvents(parsed, { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
-        else HanFlight.hotelEvents(HanFlight.parseHotel(m.body || '', m.subject || ''), { mailUrl: url, attachments: m.atts || [] }).forEach(e => push(e, 'new'));
+        else { const car = HanFlight.parseCar(m.body || '', m.subject || ''), o = { mailUrl: url, attachments: m.atts || [] };
+          (car ? HanFlight.carEvents(car, o) : HanFlight.hotelEvents(HanFlight.parseHotel(m.body || '', m.subject || ''), o)).forEach(e => push(e, 'new')); }
       }
       store.set('han-mailscan', String(r.now || Math.floor(Date.now() / 1000)));
     }catch(e){ if(e instanceof NeedLogin) throw e; mailErr = e.message; }
@@ -879,11 +955,11 @@ function showCands(cands, mailErr){
     .filter(g => g.legs.length && g.opts.length);
   const rescan = '<button class="pbtn" id="reScan" style="background:var(--surface-2);color:var(--primary)">최근 30일 메일 다시 찾기</button>';
   const bindRescan = () => { if($('reScan')) $('reScan').onclick = () => { store.set('han-mailscan', String(Math.floor(Date.now() / 1000) - 30 * 86400)); closeSheet(); fetchAll(); }; };
-  if(!groups.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${rescan}<div class="gfoot">예전에 받은 항공권·호텔 메일이 빠졌다면 다시 찾기를 눌러 주세요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); bindRescan(); return; }
+  if(!groups.length){ openSheet('가져오기', `<div class="note ok" style="margin:0">최신으로 맞췄어요. 새로 추가할 일정은 없어요.</div>${rescan}<div class="gfoot">예전에 받은 항공권·호텔·렌트카 메일이 빠졌다면 다시 찾기를 눌러 주세요.</div>${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)} (중계 스크립트를 새 버전으로 배포했는지 확인)</div>` : ''}`); bindRescan(); return; }
   const who = e => { const m = String(e.mailUrl || '').match(/authuser=([^#&]+)/); return m ? decodeURIComponent(m[1]).split('@')[0] + '@ 메일' : ''; };
   const trip = t => [t.code, tripCache(t.id).company, withRank(t.traveler)].filter(Boolean).map(esc).join(' · ');
   const html = groups.map((g, gi) => {
-    const head = g.src === 'via' ? '빠진 경유편' : g.legs[0].kind === 'hotel' ? `호텔 · ${g.legs[0].hotel || ''}` : (g.legs[0].booking ? String(g.legs[0].booking).split(':')[0] + ' 항공권' : '예약 메일');
+    const head = g.src === 'via' ? '빠진 경유편' : g.legs[0].kind === 'hotel' ? `호텔 · ${g.legs[0].hotel || ''}` : g.legs[0].kind === 'car' ? `렌트카 · ${g.legs[0].hotel || ''}` : (g.legs[0].booking ? String(g.legs[0].booking).split(':')[0] + ' 항공권' : '예약 메일');
     const pick = g.t ? `<div class="m">출장: <b style="color:var(--primary)">${trip(g.t)}</b>${g.src === 'via' ? '' : ' (자동)'}</div>`
       : `<div class="m" style="color:var(--warning)">날짜가 겹치는 출장 ${g.opts.length}개 · 출장을 골라야 추가돼요</div><select class="gsel" data-g="${gi}"><option value="">출장 선택…</option>${g.opts.map((t, i) => `<option value="${esc(t.id)}">${trip(t)}${i === 0 && isMine(t) ? ' (추천)' : ''}</option>`).join('')}</select>`;
     return `<div class="group cgrp" data-g="${gi}" style="margin-top:12px"><div class="cell cand ghd"><input type="checkbox" class="gck"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px"><b>${esc(head)}</b> ${esc(who(g.legs[0]))}</div>${pick}</div></div>`
@@ -920,7 +996,7 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
 (function(){
   const last = store.get('han-ver'); if(last && last !== APP_VERSION) setTimeout(() => toast(`업데이트됨 v${APP_VERSION}`), 500);
   store.set('han-ver', APP_VERSION);
-  if('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')){
+  if(!DEMO && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')){
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
     let reloaded = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if(!reloaded){ reloaded = true; location.reload(); } });
   }
