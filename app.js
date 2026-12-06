@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -298,12 +298,14 @@ function openTrip(id){
   fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
   tplBan = null; applyTpl(cur);
   renderInfo(); renderPlan(); renderDocs(); renderCosts(); buildBillTo(); showTab('info');
-  if(!('note' in c) && token()) loadTripDetail(cur, true);
+  if(token() && navigator.onLine) loadTripDetail(cur, !('note' in c));   // 1.3.1: PC처럼 이전 화면 먼저, 뒤에서 시트를 새로 읽음 (영수증 · 단위도 최신으로)
 }
 async function loadTripDetail(t, withFiles){
   try{
     const d = await loadDetail(t);
     if(cur !== t) return;
+    const old = tripCache(t.id);
+    if(!withFiles && JSON.stringify([old.note, old.meta, old.costs]) === JSON.stringify([d.note, d.meta, d.rows])) return;   // 바뀐 게 없으면 다시 그리지 않음
     note = d.note; meta = d.meta; setCosts(t, d.rows);
     saveTripCache(t.id, { note, meta, company: note && note.company, costs: d.rows });
     renderInfo(); renderDocs(); buildBillTo(); renderCosts();
