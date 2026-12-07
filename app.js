@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.3.3';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -641,7 +641,7 @@ const DEC2 = ['EUR','USD','GBP','CHF','CAD','AUD','SGD'];
 const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); const d = DEC2.includes(c) || n % 1 ? 2 : 0; return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: 2 }); };
 const inAmt = (v, c) => { const n = Number(v); return DEC2.includes(c) || n % 1 ? n.toFixed(2) : String(n); };
 /* 카드 문자의 가려진 이름 → 결제 칸 앞글자 (PC trip_expense.js SMS_NAMES 와 같음). 사람이 늘면 한 줄씩 */
-const SMS_NAMES = { '조*호': 'CHO' };
+const SMS_NAMES = { '조*호': 'CHO', '박*성': 'PARK' };
 const SMS_TAIL = /고객센터|^※|카드사 홈페이지|해외원화결제/;   // 사용처 줄 아래 안내문
 function parseSms(txt){
   const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
@@ -658,9 +658,10 @@ function parseSms(txt){
     // 사용처: 날짜 뒤 같은 줄, 없으면 다음 한 줄 (고객센터 · ※ 안내문은 넣지 않음)
     const di = lines.findIndex(x => x.includes(d[0]));
     let rest = di < 0 ? '' : lines[di].slice(lines[di].indexOf(d[0]) + d[0].length).trim();
-    if(!rest && di >= 0 && lines[di + 1] && !SMS_TAIL.test(lines[di + 1])) rest = lines[di + 1];
+    // 다음 줄들 중 안내문(고객센터) · 주소( ( … ) ) · 제목(■)이 아닌 첫 줄. ※ 부터는 안 봄
+    if(!rest && di >= 0) for(let k = di + 1; k < lines.length; k++){ const L = lines[k]; if(/^※/.test(L)) break; if(SMS_TAIL.test(L) || /^[(（■□]/.test(L)) continue; rest = L; break; }
     rest = rest.replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
-  if(!r.shop && lines.length && !/\d{1,2}\/\d{1,2}|원|승인/.test(lines[0])) r.shop = lines[0];   // 알림톡: 첫 줄이 사용처
+  if(!r.shop && lines.length && !/\d{1,2}\/\d{1,2}|원|승인|^[■□※]/.test(lines[0])) r.shop = lines[0];   // 알림톡: 첫 줄이 사용처
   r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
   return r;
 }
