@@ -80,7 +80,16 @@
     const hm = s => { if(!s) return ''; let m = s.match(/(오전|오후)?\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i); if(!m) return ''; let h = +m[2]; const pm = m[1] === '오후' || /pm/i.test(m[4] || ''), am = m[1] === '오전' || /am/i.test(m[4] || ''); if(pm && h < 12) h += 12; if(am && h === 12) h = 0; return `${pad(h)}:${m[3]}`; };
     const H = { name: '', addr: '', tel: '', conf: '', inDate: '', inTime: '', outDate: '', outTime: '' };
     const idx = re => L.findIndex(l => re.test(l));
-    if(/marriott|본보이|확약 번호/i.test(raw)){
+    if(/booking\.com/i.test(raw) && /체크인\s+\d{4}\s*년/.test(raw)){
+      // Booking.com (2026-12-07): 제목 "감사합니다! 하얏트 푸네 예약이 확정되었습니다" / "체크인 2026년 12월 13일 일요일 (14:00부터)"
+      //   "위치" 다음 1~2줄 주소, "전화 +91…", "예약번호: 5548687663". 먼저 봄 — 메리어트 호텔을 Booking.com 으로 예약한 경우도 있음
+      H.name = (subj.match(/(?:감사합니다!?|확정!?)\s*(.+?)\s*예약이 확정/) || [])[1] || (raw.match(/,\s*(.+?)\s*에서 뵙겠습니다/) || [])[1] || '';
+      H.conf = (raw.match(/예약\s*번호[:\s]*(\d{6,})/) || [])[1] || '';
+      const at = (lab, k) => { const l = L.find(x => new RegExp('^' + lab + '\\s+\\d{4}\\s*년').test(x)); if(!l) return; const d = l.match(/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/); H[k + 'Date'] = ymd(d[1], d[2], d[3]); const t = l.match(/\((?:[^)]*?)(\d{1,2}:\d{2})/); H[k + 'Time'] = t ? t[1].padStart(5, '0') : ''; };
+      at('체크인', 'in'); at('체크아웃', 'out');
+      const a = idx(/^위치$/); if(a >= 0) H.addr = [L[a + 1], /^(전화|기타 연락처)/.test(L[a + 2] || '') ? '' : L[a + 2]].filter(Boolean).join(' ');
+      H.tel = ((raw.match(/(?:^|\n)\s*전화\s+(\+?[\d][\d\s-]{6,})/) || [])[1] || '').trim();
+    } else if(/marriott|본보이|확약 번호/i.test(raw)){
       // 메리어트: 첫 줄 호텔명, 다음 줄 주소, 전화 / "체크인" 다음 줄 날짜 YYYY/MM/DD, 그다음 시간
       H.name = L[0]; H.addr = L[1] || ''; H.tel = (L[2] || '').match(/^\+?[\d\s-]{7,}$/) ? L[2] : '';
       H.conf = (raw.match(/확약 번호[:\s]*(\d+)/) || raw.match(/Confirmation (?:Number|#)[:\s]*(\d+)/i) || [])[1] || '';

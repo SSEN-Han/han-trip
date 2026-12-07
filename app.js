@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.5';
+const APP_VERSION = '1.3.6';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -44,7 +44,7 @@ function takeConnectLink(){
   const link = location.href, c = parseConnect(link);
   history.replaceState(null, '', location.pathname);
   if(!c) return;
-  const save = () => { store.put('han-conn', { url: c.url, key: c.key }); store.del('han-badkey'); setTimeout(() => toast('연결했어요'), 300); };
+  const save = () => { if(plainUrl((conn() || {}).url) !== c.url) store.del('han-mailscan'); store.put('han-conn', { url: c.url, key: c.key }); store.del('han-badkey'); setTimeout(() => toast('연결했어요'), 300); };
   if(isStandalone()) return save();
   // 사파리에서 열림: 홈 화면 앱에는 이 연결이 넘어가지 않으므로 먼저 안내
   setTimeout(() => {
@@ -943,6 +943,7 @@ function openConnect(){
     if($('cLink').value.trim()) fill($('cLink').value);
     const url = plainUrl($('cUrl').value), key = $('cKey').value.trim();
     if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
+    if(plainUrl((conn() || {}).url) !== url) store.del('han-mailscan');   // 다른 중계(다른 계정 메일함)로 바뀌면 메일을 처음부터(최근 30일) 다시 찾음
     store.put('han-conn', { url, key }); store.del('han-badkey'); closeSheet(); sync(true);
   };
 }
@@ -1046,7 +1047,7 @@ async function fetchAll(){
     prog(3);
     const me = await myEmail(), since = +store.get('han-mailscan') || Math.floor(Date.now() / 1000) - 30 * 86400;
     try{
-      const r = await rpc('mailScan', { after: since, max: 20 });
+      const r = await rpc('mailScan', { after: since, max: 30 });
       for(const m of (r.messages || [])){
         const url = `https://mail.google.com/mail/?authuser=${encodeURIComponent(me)}#all/${m.id}`;
         // 항공권 PDF를 먼저 읽고, 본문과 비교해서 구간이 더 많은 쪽을 씀
