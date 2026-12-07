@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.3.2';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -28,10 +28,31 @@ function kstNow(){ const d = new Date(Date.now() + 9*3600e3); return d.toISOStri
 /* ---------- 연결 (Apps Script 중계 주소 + 연결 키, 폰에만 저장) ---------- */
 const conn = () => store.json('han-conn', null);
 function token(){ if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? c : null; }
+/* 연결 링크(…#connect=주소|키) 또는 「주소|키」 글에서 주소 · 키 꺼내기 */
+function parseConnect(text){
+  const s = String(text || '').trim(); let raw = s;
+  const m = s.match(/connect=([^&\s]+)/); if(m){ try{ raw = decodeURIComponent(m[1]); }catch(e){ raw = m[1]; } }
+  const [url, key] = raw.split('|').map(x => (x || '').trim());
+  return /^https:\/\/script\.google\.com\//.test(url) && key ? { url, key } : null;
+}
+/* 홈 화면 앱으로 열렸는지 (아이폰은 사파리와 홈 화면 앱이 저장 공간을 따로 씀) */
+const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
 function takeConnectLink(){
-  const m = location.hash.match(/connect=([^&]+)/); if(!m) return;
-  try{ const [url, key] = decodeURIComponent(m[1]).split('|'); if(/^https:\/\/script\.google\.com\//.test(url) && key) { store.put('han-conn', { url, key }); setTimeout(() => toast('연결했어요'), 300); } }catch(e){}
+  if(!/connect=/.test(location.hash)) return;
+  const link = location.href, c = parseConnect(link);
   history.replaceState(null, '', location.pathname);
+  if(!c) return;
+  const save = () => { store.put('han-conn', { url: c.url, key: c.key }); setTimeout(() => toast('연결했어요'), 300); };
+  if(isStandalone()) return save();
+  // 사파리에서 열림: 홈 화면 앱에는 이 연결이 넘어가지 않으므로 먼저 안내
+  setTimeout(() => {
+    openSheet('먼저 홈 화면에 추가해 주세요', `<div class="gfoot" style="margin-top:0">아이폰은 사파리와 홈 화면 앱이 따로 저장해요.</div>
+      <div class="group" style="padding:12px 14px;line-height:1.7">1. 아래 <b>[링크 복사]</b>를 누르세요<br>2. 공유 ⬆︎ → 「홈 화면에 추가」<br>3. 홈 화면 아이콘으로 열고 「연결하기」에 붙여 넣기</div>
+      <button class="pbtn" id="cgCopy">링크 복사</button>
+      <button class="pbtn" id="cgHere" style="background:none;color:var(--primary)">사파리에서 그냥 쓰기</button>`);
+    $('cgCopy').onclick = async () => { try{ await navigator.clipboard.writeText(link); $('cgCopy').textContent = '복사됨 · 이제 홈 화면에 추가하세요'; }catch(e){ prompt('이 링크를 복사하세요', link); } };
+    $('cgHere').onclick = () => { closeSheet(); save(); sync(true); };
+  }, 200);
 }
 function login(){ openConnect(); }
 class NeedLogin extends Error {}
@@ -259,7 +280,7 @@ function renderList(){
   renderStatus();
   if(!trips.length){
     $('tripList').innerHTML = token() ? `<div class="ghead">출장</div><div class="group"><div class="empty">${syncing ? '불러오는 중…' : 'ERP에 등록된 출장이 없어요.'}</div></div>`
-      : `<div class="login"><p>받은 <b>연결 링크</b>를 사파리에서 열거나<br>아래에서 주소와 연결 키를 넣으면<br>ERP에 등록한 출장이 여기에 나와요.</p><button class="pbtn" id="loginBtn">연결하기</button></div>`;
+      : `<div class="login"><p>받은 <b>연결 링크</b>를 복사해서<br>「연결하기」에 붙여 넣으면<br>ERP에 등록한 출장이 여기에 나와요.</p><button class="pbtn" id="loginBtn">연결하기</button></div>`;
     if($('loginBtn')) $('loginBtn').onclick = login;
     return;
   }
@@ -619,9 +640,13 @@ function renderDocs(){
 const DEC2 = ['EUR','USD','GBP','CHF','CAD','AUD','SGD'];
 const fmtAmt = (v, c) => { const n = Number(String(v).replace(/,/g,'')); if(isNaN(n)) return esc(v); const d = DEC2.includes(c) || n % 1 ? 2 : 0; return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: 2 }); };
 const inAmt = (v, c) => { const n = Number(v); return DEC2.includes(c) || n % 1 ? n.toFixed(2) : String(n); };
+/* 카드 문자의 가려진 이름 → 결제 칸 앞글자 (PC trip_expense.js SMS_NAMES 와 같음). 사람이 늘면 한 줄씩 */
+const SMS_NAMES = { '조*호': 'CHO' };
+const SMS_TAIL = /고객센터|^※|카드사 홈페이지|해외원화결제/;   // 사용처 줄 아래 안내문
 function parseSms(txt){
-  const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
+  const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
   const s = lines.join(' ').replace(/\s+/g, ' ').trim(), r = {};
+  const nm = Object.keys(SMS_NAMES).find(k => s.includes(k)); if(nm) r.payer = SMS_NAMES[nm];
   const c = s.match(/\((\d{4})\)/); if(c) r.card = c[1];
   else if(/\((?=[\d*]*\*)[\d*]{4}\)/.test(s)) r.personal = true;   // 가려진 번호(7*4*) = 개인카드
   let m = s.match(/\b([A-Z]{3})\s*(-?[\d,]+(?:\.\d+)?)/);
@@ -630,7 +655,11 @@ function parseSms(txt){
   const d = s.match(/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})/);
   if(d){ const now = new Date(); let y = now.getFullYear(); if(+d[1] > now.getMonth() + 2) y--;
     r.date = `${y}-${d[1].padStart(2,'0')}-${d[2].padStart(2,'0')}`;
-    const rest = s.slice(s.indexOf(d[0]) + d[0].length).replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
+    // 사용처: 날짜 뒤 같은 줄, 없으면 다음 한 줄 (고객센터 · ※ 안내문은 넣지 않음)
+    const di = lines.findIndex(x => x.includes(d[0]));
+    let rest = di < 0 ? '' : lines[di].slice(lines[di].indexOf(d[0]) + d[0].length).trim();
+    if(!rest && di >= 0 && lines[di + 1] && !SMS_TAIL.test(lines[di + 1])) rest = lines[di + 1];
+    rest = rest.replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
   if(!r.shop && lines.length && !/\d{1,2}\/\d{1,2}|원|승인/.test(lines[0])) r.shop = lines[0];   // 알림톡: 첫 줄이 사용처
   r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
   return r;
@@ -652,7 +681,7 @@ function fillFromSms(){
   $('f-a').value = 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
   $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; $('f-u').value = r.cur || 'KRW';
   $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
-  $('f-ab').value = r.card ? `${C.PAYER_PREFIX}(${r.card})` : r.personal ? '개인' : '';
+  $('f-ab').value = r.card ? `${r.payer || C.PAYER_PREFIX}(${r.card})` : r.personal ? '개인' : '';
   ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
   const miss = [!r.date && '날짜', !r.shop && '내역', r.amt == null && '금액', !r.card && !r.personal && '카드'].filter(Boolean);
   $('smsMsg').innerHTML = r.cancel ? '<div class="note warn">취소 문자예요. 금액을 마이너스로 넣었어요.</div>'
@@ -897,11 +926,17 @@ function renderTplBox(){
 }
 function openConnect(){
   const c = conn() || {};
-  openSheet('연결', `<div class="ghead">Apps Script 주소</div><div class="group"><label class="cell"><input id="cUrl" style="text-align:left" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></label></div>
+  openSheet('연결', `<div class="ghead">연결 링크</div><div class="group"><label class="cell"><input id="cLink" style="text-align:left" placeholder="받은 링크를 붙여 넣으세요" autocomplete="off"><button class="sbtn" id="cPaste" type="button" style="flex:none">붙여넣기</button></label></div>
+    <div class="gfoot">붙여 넣으면 아래 주소와 키가 채워져요. 또는 직접 입력.</div>
+    <div class="ghead">Apps Script 주소</div><div class="group"><label class="cell"><input id="cUrl" style="text-align:left" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></label></div>
     <div class="ghead">연결 키</div><div class="group"><label class="cell"><input id="cKey" style="text-align:left" placeholder="키" value="${esc(c.key || '')}"></label></div>
     <button class="pbtn" id="cSave">저장하고 불러오기</button><div id="cMsg"></div>
     <div class="gfoot">이 폰에만 저장돼요.</div>`);
+  const fill = v => { const p = parseConnect(v); if(!p) return false; $('cUrl').value = p.url; $('cKey').value = p.key; $('cMsg').innerHTML = '<div class="note ok">링크에서 주소와 키를 채웠어요.</div>'; return true; };
+  $('cLink').oninput = () => { const v = $('cLink').value; if(v.trim() && !fill(v)) $('cMsg').innerHTML = '<div class="note err">연결 링크가 아니에요.</div>'; };
+  $('cPaste').onclick = async () => { try{ const t = await navigator.clipboard.readText(); $('cLink').value = t; if(!fill(t)) $('cMsg').innerHTML = '<div class="note err">복사한 글이 연결 링크가 아니에요.</div>'; }catch(e){ $('cLink').focus(); } };
   $('cSave').onclick = () => {
+    if($('cLink').value.trim()) fill($('cLink').value);
     const url = $('cUrl').value.trim(), key = $('cKey').value.trim();
     if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
     store.put('han-conn', { url, key }); closeSheet(); sync(true);
