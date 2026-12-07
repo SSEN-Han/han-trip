@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.6';
+const APP_VERSION = '1.3.7';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -1014,7 +1014,12 @@ const activeTrips = () => trips.filter(t => !t.end || t.end >= td0());
 function tripsForDate(d){ const day = 864e5, x = pD(d); return activeTrips().filter(t => t.start && x >= new Date(pD(t.start) - day) && x <= new Date(+pD(t.end || t.start) + day)); }
 /* 예약 메일 → 출장: 날짜가 맞는 출장이 1개면 그것, 여러 개면 메일 주인(=나)이 출장자인 것, 그래도 여러 개면 직접 선택 */
 function resolveTrip(dates){ const L = [...new Set(dates.flatMap(d => tripsForDate(d)))]; if(L.length <= 1) return { t: L[0] || null, opts: L }; const mine = L.filter(isMine); return { t: mine.length === 1 ? mine[0] : null, opts: mine.length ? mine.concat(L.filter(x => !mine.includes(x))) : L }; }
-function hasEvent(t, e){ return (t.raw.events || []).some(x => x.date === e.date && ((x.time || '') === e.time || (e.flight && String(x.title).includes(e.flight)) || ((e.kind === 'hotel' || e.kind === 'car') && x.title === e.title))); }
+// 호텔 · 렌트카는 같은 예약(또는 같은 호텔)일 때만 같은 일정으로 본다 — 다른 호텔의 같은 시각 체크아웃을 지우지 않도록
+function hasEvent(t, e){
+  const stayKind = e.kind === 'hotel' || e.kind === 'car';
+  const same = x => !stayKind || (e.booking && x.booking === e.booking) || (e.hotel && (x.hotel === e.hotel || String(x.detail || '').includes(e.hotel) || String(x.title || '').includes(e.hotel)));
+  return (t.raw.events || []).some(x => x.date === e.date && ((((x.time || '') === e.time) && same(x)) || (e.flight && String(x.title).includes(e.flight)) || (stayKind && x.title === e.title && same(x))));
+}
 let fetching = false;
 async function fetchAll(){
   if(!token()){ login(); return; }
@@ -1071,7 +1076,7 @@ function showCands(cands, mailErr){
   const G = new Map();
   cands.forEach(c => { const k = (c.fixed ? c.fixed.id + '|' : '') + (c.e.mailUrl || c.e.booking || c.e.flight); if(!G.has(k)) G.set(k, { src: c.src, fixed: c.fixed, legs: [] }); G.get(k).legs.push(c.e); });
   const groups = [...G.values()].map(g => { const r = g.fixed ? { t: g.fixed, opts: [g.fixed] } : resolveTrip(g.legs.map(e => e.date)); return Object.assign(g, r); })
-    .map(g => Object.assign(g, { legs: g.legs.filter(e => !activeTrips().some(t => hasEvent(t, e))) }))
+    .map(g => Object.assign(g, { legs: g.legs.filter(e => !(g.t ? [g.t] : (g.opts || [])).some(t => hasEvent(t, e))) }))
     .filter(g => g.legs.length && g.opts.length);
   const rescan = '<button class="pbtn" id="reScan" style="background:var(--surface-2);color:var(--primary)">최근 30일 메일 다시 찾기</button>';
   const bindRescan = () => { if($('reScan')) $('reScan').onclick = () => { store.set('han-mailscan', String(Math.floor(Date.now() / 1000) - 30 * 86400)); closeSheet(); fetchAll(); }; };
