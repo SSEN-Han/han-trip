@@ -250,3 +250,9 @@ body.listmode .verline{position:fixed;left:0;right:0;bottom:0;z-index:25;margin:
 .rc-card.add{border-style:dashed;border-color:#b8c4d6;background:transparent;color:#1c5fd1}
 .rc-card .plus{width:28px;height:32px;display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:6px;background:#eef3fb;font-style:normal;font-size:20px}
 .rcbox{margin:0 16px}.rcbox .rc-card{padding:12px;margin-top:0}.rcbtns{display:flex;gap:8px;margin-top:8px}.rcbtns .sbtn{flex:1}
+/* 원문 메일 */
+.mailv .ms{font-size:17px;font-weight:600;line-height:1.35}
+.mailv .mf{font-size:13px;color:var(--ink-sub);margin:4px 0 10px}
+.mailv .files{margin:0 0 10px}
+.mailv .mb{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5;background:var(--surface);border-radius:var(--r-btn);padding:12px 14px;max-height:62vh;overflow:auto;-webkit-overflow-scrolling:touch}
+.mailv .mb a{color:var(--primary)}

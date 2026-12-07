@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.7';
+const APP_VERSION = '1.3.8';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -511,7 +511,7 @@ function renderPlan(keepScroll){
         const firstOfMail = !mid || !shownMail.has(mid); if(mid) shownMail.add(mid);
         const files = (firstOfMail ? (e.attachments || []) : []).map(n => { const fk = `${mid}/${n}`, got = gotKeys.has(fk);
           return `<a class="file ${got ? '' : 'none'}" href="#" data-fk="${esc(fk)}" data-name="${esc(n)}" data-mail="${esc(e.mailUrl || '')}">${got ? '<span class="got">⬇</span> ' : ''}${esc(n)}</a>`; }).join('');
-        const mail = e.mailUrl && firstOfMail ? `<a class="file" href="${esc(e.mailUrl)}" target="_blank" rel="noopener">원문 메일</a>` : '';
+        const mail = e.mailUrl && firstOfMail ? `<a class="file mailx" href="#" data-mail="${esc(e.mailUrl)}">원문 메일</a>` : '';
         const ly = lays.get(e), idx = (cur.raw.events || []).indexOf(e);
         return `<div class="sw"><button class="delx" data-i="${idx}">삭제</button><div class="cell ev" data-i="${idx}"><span class="time">${esc(e.time || '')}</span><div class="body">
           <div class="t">${esc(e.title)}${e.via ? '<span class="etag via">경유편</span>' : ''}${e.src === 'app' ? '<span class="etag app">앱에서 추가</span>' : ''}${e.hint ? ` <span class="pill acc" style="font-size:12px">${esc(e.hint)}</span>` : ''}</div>
@@ -523,6 +523,7 @@ function renderPlan(keepScroll){
   document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
   document.querySelectorAll('#days .file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name, f.dataset.mail); });
+  document.querySelectorAll('#days .mailx').forEach(f => f.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); openMail(f.dataset.mail); });
   bindSwipe('#days', i => askDelEvent(+i), i => editEvent(+i));
   document.querySelectorAll('#days .bigbtn').forEach(b => b.onclick = ev => { ev.stopPropagation(); showBig(cur.raw.events[+b.dataset.i]); });
 }
@@ -591,9 +592,35 @@ $('evAddBtn').onclick = () => {
     saveEventOp('add', null, Object.assign(f, { src: 'app' })); closeSheet(); };
 };
 function linkify(s){ return esc(s).replace(/https?:\/\/[^\s<]+/g, u => `<a class="tel" href="${u}" target="_blank" rel="noopener">지도 ↗</a>`); }
+/* 원문 메일 — 폰 Gmail 은 메일 번호 링크를 못 열어(받은편지함만 뜸) 중계가 본문 글자를 가져와 앱에서 보여 줌 */
+const mailCache = new Map();
+function mailText(s){
+  const re = /<?(https?:\/\/[^\s<>]+)>?/g; let out = '', at = 0, m;
+  while((m = re.exec(s))){ out += esc(s.slice(at, m.index)) + `<a href="${esc(m[1])}" target="_blank" rel="noopener">링크 ↗</a>`; at = re.lastIndex; }
+  return out + esc(s.slice(at));
+}
+async function openMail(url){
+  const id = mailIdOf(url), user = mailUserOf(url).toLowerCase(), me = (await myEmail()).toLowerCase();
+  if(!id){ toast('메일 번호가 없어요'); return; }
+  if(user && me && user !== me){ openSheet('원문 메일', `<div class="note warn" style="margin:0">${esc(user.split('@')[0])}@ 메일함의 메일이라 이 폰에서는 열 수 없어요.<br>그 사람 폰이나 PC에서 열어 주세요.</div>`); return; }
+  openSheet('원문 메일', '<div class="dl"><span class="spin"></span> 메일 불러오는 중</div>');
+  try{
+    const d = mailCache.get(id) || await rpc('mail', { id });
+    mailCache.set(id, d);
+    if(!$('sheet').classList.contains('on') || $('sheetTitle').textContent !== '원문 메일') return;
+    $('sheetBody').innerHTML = `<div class="mailv"><div class="ms">${esc(d.subject || '(제목 없음)')}</div>
+      <div class="mf">${esc(String(d.from || '').replace(/\s*<[^>]*>/, ''))} · ${esc(d.date || '')}</div>
+      ${(d.atts || []).length ? `<div class="files">${d.atts.map(n => `<a class="file" href="#" data-fk="${esc(id + '/' + n)}" data-name="${esc(n)}">${gotKeys.has(id + '/' + n) ? '<span class="got">⬇</span> ' : ''}${esc(n)}</a>`).join('')}</div>` : ''}
+      <div class="mb">${mailText(d.body || '')}</div></div>`;
+    $('sheetBody').querySelectorAll('.file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name); });
+  }catch(e){
+    if(e instanceof NeedLogin){ closeSheet(); return; }
+    $('sheetBody').innerHTML = `<div class="note warn" style="margin:0">메일을 열지 못했어요 (${esc(e.message === 'NO_ACTION' ? '중계를 새 버전으로 배포해야 해요' : e.message)})</div>`;
+  }
+}
 async function openFile(fk, name, mail){
   const blob = await fget(fk);
-  if(!blob){ if(mail) window.open(mail, '_blank'); else toast('아직 받지 못한 파일이에요'); return; }
+  if(!blob){ if(mail) openMail(mail); else toast('아직 받지 못한 파일이에요'); return; }
   const url = URL.createObjectURL(blob);
   openSheet(name, `<div class="group"><a class="cell press" href="${url}" target="_blank" rel="noopener"><span class="body">보기</span><span class="chev">›</span></a>
     ${navigator.canShare ? '<div class="cell press" id="shareFile"><span class="body">공유 · 파일 앱에 저장</span><span class="chev">›</span></div>' : ''}</div>
