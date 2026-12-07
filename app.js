@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.3';
+const APP_VERSION = '1.3.4';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -27,12 +27,14 @@ function kstNow(){ const d = new Date(Date.now() + 9*3600e3); return d.toISOStri
 
 /* ---------- 연결 (Apps Script 중계 주소 + 연결 키, 폰에만 저장) ---------- */
 const conn = () => store.json('han-conn', null);
-function token(){ if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? c : null; }
+/* 회사 주소(…/a/macros/ssen-eng.com/s/…)는 로그인 화면으로 넘어가 앱에서 못 씀 → 일반 주소(…/macros/s/…)로 */
+const plainUrl = u => String(u || '').trim().replace(/\/a\/macros\/[^\/]+\/(s\/)/, '/macros/$1');
+function token(){ if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? { url: plainUrl(c.url), key: c.key } : null; }
 /* 연결 링크(…#connect=주소|키) 또는 「주소|키」 글에서 주소 · 키 꺼내기 */
 function parseConnect(text){
   const s = String(text || '').trim(); let raw = s;
   const m = s.match(/connect=([^&\s]+)/); if(m){ try{ raw = decodeURIComponent(m[1]); }catch(e){ raw = m[1]; } }
-  const [url, key] = raw.split('|').map(x => (x || '').trim());
+  let [url, key] = raw.split('|').map(x => (x || '').trim()); url = plainUrl(url);
   return /^https:\/\/script\.google\.com\//.test(url) && key ? { url, key } : null;
 }
 /* 홈 화면 앱으로 열렸는지 (아이폰은 사파리와 홈 화면 앱이 저장 공간을 따로 씀) */
@@ -938,7 +940,7 @@ function openConnect(){
   $('cPaste').onclick = async () => { try{ const t = await navigator.clipboard.readText(); $('cLink').value = t; if(!fill(t)) $('cMsg').innerHTML = '<div class="note err">복사한 글이 연결 링크가 아니에요.</div>'; }catch(e){ $('cLink').focus(); } };
   $('cSave').onclick = () => {
     if($('cLink').value.trim()) fill($('cLink').value);
-    const url = $('cUrl').value.trim(), key = $('cKey').value.trim();
+    const url = plainUrl($('cUrl').value), key = $('cKey').value.trim();
     if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
     store.put('han-conn', { url, key }); closeSheet(); sync(true);
   };
