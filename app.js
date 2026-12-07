@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.4';
+const APP_VERSION = '1.3.5';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -44,7 +44,7 @@ function takeConnectLink(){
   const link = location.href, c = parseConnect(link);
   history.replaceState(null, '', location.pathname);
   if(!c) return;
-  const save = () => { store.put('han-conn', { url: c.url, key: c.key }); setTimeout(() => toast('연결했어요'), 300); };
+  const save = () => { store.put('han-conn', { url: c.url, key: c.key }); store.del('han-badkey'); setTimeout(() => toast('연결했어요'), 300); };
   if(isStandalone()) return save();
   // 사파리에서 열림: 홈 화면 앱에는 이 연결이 넘어가지 않으므로 먼저 안내
   setTimeout(() => {
@@ -64,7 +64,7 @@ async function rpc(action, args = {}){
   const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: c.key, action }, args)) });
   if(!r.ok){ const e = new Error('HTTP ' + r.status); e.status = r.status >= 500 ? r.status : 503; throw e; }
   const j = await r.json();
-  if(!j.ok){ if(j.error === 'BAD_KEY'){ store.del('han-conn'); throw new NeedLogin(); } const e = new Error(j.error); e.status = 400; throw e; }
+  if(!j.ok){ if(j.error === 'BAD_KEY'){ store.put('han-badkey', { url: c.url, at: Date.now() }); store.del('han-conn'); toast('연결 키가 맞지 않아요. 키를 다시 받아 주세요'); throw new NeedLogin(); } const e = new Error(j.error); e.status = 400; throw e; }
   return j.data;
 }
 async function myEmail(){ return store.get('han-email') || ''; }
@@ -282,7 +282,7 @@ function renderList(){
   renderStatus();
   if(!trips.length){
     $('tripList').innerHTML = token() ? `<div class="ghead">출장</div><div class="group"><div class="empty">${syncing ? '불러오는 중…' : 'ERP에 등록된 출장이 없어요.'}</div></div>`
-      : `<div class="login"><p>받은 <b>연결 링크</b>를 복사해서<br>「연결하기」에 붙여 넣으면<br>ERP에 등록한 출장이 여기에 나와요.</p><button class="pbtn" id="loginBtn">연결하기</button></div>`;
+      : `<div class="login"><p>받은 <b>연결 링크</b>를 복사해서<br>「연결하기」에 붙여 넣으면<br>ERP에 등록한 출장이 여기에 나와요.</p>${store.json('han-badkey', null) ? '<div class="note err" style="margin:0 0 12px">연결 키가 맞지 않아요.<br>받은 키(또는 연결 링크)를 다시 확인해 주세요.</div>' : ''}<button class="pbtn" id="loginBtn">연결하기</button></div>`;
     if($('loginBtn')) $('loginBtn').onclick = login;
     return;
   }
@@ -928,13 +928,14 @@ function renderTplBox(){
   document.querySelectorAll('.tplUp').forEach(b => b.onclick = () => { const L = tplList(), i = +b.dataset.i; [L[i-1], L[i]] = [L[i], L[i-1]]; saveTpl(L); renderTplBox(); });
 }
 function openConnect(){
-  const c = conn() || {};
+  const bad = store.json('han-badkey', null), c = conn() || (bad ? { url: bad.url } : {});
   openSheet('연결', `<div class="ghead">연결 링크</div><div class="group"><label class="cell"><input id="cLink" style="text-align:left" placeholder="받은 링크를 붙여 넣으세요" autocomplete="off"><button class="sbtn" id="cPaste" type="button" style="flex:none">붙여넣기</button></label></div>
     <div class="gfoot">붙여 넣으면 아래 주소와 키가 채워져요. 또는 직접 입력.</div>
     <div class="ghead">Apps Script 주소</div><div class="group"><label class="cell"><input id="cUrl" style="text-align:left" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></label></div>
     <div class="ghead">연결 키</div><div class="group"><label class="cell"><input id="cKey" style="text-align:left" placeholder="키" value="${esc(c.key || '')}"></label></div>
     <button class="pbtn" id="cSave">저장하고 불러오기</button><div id="cMsg"></div>
     <div class="gfoot">이 폰에만 저장돼요.</div>`);
+  if(bad && !conn()) $('cMsg').innerHTML = '<div class="note err">지난번 연결 키가 맞지 않았어요. 주소는 그대로 두고 키만 다시 넣어 주세요.</div>';
   const fill = v => { const p = parseConnect(v); if(!p) return false; $('cUrl').value = p.url; $('cKey').value = p.key; $('cMsg').innerHTML = '<div class="note ok">링크에서 주소와 키를 채웠어요.</div>'; return true; };
   $('cLink').oninput = () => { const v = $('cLink').value; if(v.trim() && !fill(v)) $('cMsg').innerHTML = '<div class="note err">연결 링크가 아니에요.</div>'; };
   $('cPaste').onclick = async () => { try{ const t = await navigator.clipboard.readText(); $('cLink').value = t; if(!fill(t)) $('cMsg').innerHTML = '<div class="note err">복사한 글이 연결 링크가 아니에요.</div>'; }catch(e){ $('cLink').focus(); } };
@@ -942,7 +943,7 @@ function openConnect(){
     if($('cLink').value.trim()) fill($('cLink').value);
     const url = plainUrl($('cUrl').value), key = $('cKey').value.trim();
     if(!/^https:\/\/script\.google\.com\//.test(url) || !key){ $('cMsg').innerHTML = '<div class="note err">주소와 키를 확인해 주세요.</div>'; return; }
-    store.put('han-conn', { url, key }); closeSheet(); sync(true);
+    store.put('han-conn', { url, key }); store.del('han-badkey'); closeSheet(); sync(true);
   };
 }
 
