@@ -74,6 +74,15 @@
   function parseHotel(text, subject){
     const raw = String(text || '').replace(/[​-‏‪-‮⁠﻿]/g, '').replace(/ /g, ' ');
     const L = raw.split(/\n/).map(x => x.replace(/[\t ]+/g, ' ').trim()).filter(Boolean);
+    // 전달(FW) 메일: 맨 위 「-----Original Message----- / From: … / Subject: …」 머리글과 그림 자리 줄을 떼어 냄 — 메리어트는 첫 줄을 호텔 이름으로 봄
+    const fwd = L.slice(0, 4).findIndex(l => /^-{2,}\s*(Original Message|Forwarded message|원본 메시지|전달된 메시지)|^(From|보낸 사람)\s*:/i.test(l));
+    if(fwd >= 0){
+      const sj = L.slice(fwd, fwd + 14).findIndex(l => /^(Subject|제목)\s*:/i.test(l));
+      let s = sj >= 0 ? fwd + sj + 1 : fwd + 1;
+      if(sj < 0) while(s < L.length && /^(From|To|Cc|Sent|Date|보낸 사람|받는 사람|참조|보낸 날짜|날짜)\s*:/i.test(L[s])) s++;
+      while(s < L.length && /^\[(image|cid|그림)[^\]]*\]$/i.test(L[s])) s++;
+      L.splice(0, s);
+    }
     const subj = String(subject || '');
     const pad = n => String(n).padStart(2, '0');
     const ymd = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
