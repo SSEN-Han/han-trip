@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -39,6 +39,18 @@ function parseConnect(text){
 }
 /* 홈 화면 앱으로 열렸는지 (아이폰은 사파리와 홈 화면 앱이 저장 공간을 따로 씀) */
 const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+/* 안드로이드(크롬): 앱 설치는 크롬이 주는 설치 창(beforeinstallprompt)으로, 없으면 메뉴 ⋮ → 「앱 설치」 안내. 알람(아이폰 단축어)은 안드로이드에서 숨김 */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+function offerInstall(){
+  if(isStandalone()) return;
+  openSheet('홈 화면에 앱 설치', `<div class="gfoot" style="margin-top:0">연결은 저장했어요. 앱으로 설치하면 홈 화면 아이콘으로 바로 열려요.</div>
+    ${installEvt ? '<button class="pbtn" id="instGo">앱 설치</button>' : '<div class="group" style="padding:12px 14px;line-height:1.7">크롬 오른쪽 위 메뉴 <b>⋮</b> → <b>「앱 설치」</b> (또는 「홈 화면에 추가」)</div>'}
+    <button class="pbtn" id="instLater" style="background:none;color:var(--primary)">나중에</button>`);
+  if($('instGo')) $('instGo').onclick = async () => { const e = installEvt; installEvt = null; closeSheet(); try{ e.prompt(); await e.userChoice; }catch(x){} };
+  $('instLater').onclick = closeSheet;
+}
 function takeConnectLink(){
   if(!/connect=/.test(location.hash)) return;
   const link = location.href, c = parseConnect(link);
@@ -46,6 +58,8 @@ function takeConnectLink(){
   if(!c) return;
   const save = () => { if(plainUrl((conn() || {}).url) !== c.url) store.del('han-mailscan'); store.put('han-conn', { url: c.url, key: c.key }); store.del('han-badkey'); setTimeout(() => toast('연결했어요'), 300); };
   if(isStandalone()) return save();
+  // 안드로이드 크롬은 브라우저와 설치한 앱이 저장 공간을 같이 씀 → 바로 저장하고 설치만 안내
+  if(IS_ANDROID){ save(); setTimeout(offerInstall, 900); return; }
   // 사파리에서 열림: 홈 화면 앱에는 이 연결이 넘어가지 않으므로 먼저 안내
   setTimeout(() => {
     openSheet('먼저 홈 화면에 추가해 주세요', `<div class="gfoot" style="margin-top:0">아이폰은 사파리와 홈 화면 앱이 따로 저장해요.</div>
@@ -518,7 +532,7 @@ function renderPlan(keepScroll){
           ${e.detail || ly ? `<div class="m">${e.detail ? linkify(e.detail) : ''}${ly ? `${e.detail ? ' · ' : ''}<span class="lay">환승 대기 ${esc(ly.text)}${ly.move ? ' · ' + esc(ly.move) : ''}</span>` : ''}</div>` : ''}
           ${a ? `<div class="alm-when">⏰ ${esc(a)}</div>` : ''}
           ${files || mail ? `<div class="files">${files}${mail}</div>` : ''}
-        </div>${addrOf(e) ? `<button class="bigbtn" aria-label="주소 크게" data-i="${idx}">🔍</button>` : ''}${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
+        </div>${addrOf(e) ? `<button class="bigbtn" aria-label="주소 크게" data-i="${idx}">🔍</button>` : ''}${e.time && !IS_ANDROID ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
   }).join('');
   document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
@@ -589,7 +603,7 @@ function askDelEvent(i){
 $('evPasteBtn').onclick = () => {
   if(!cur) return;
   openSheet('붙여넣기로 일정 추가', `<div class="ghead" style="margin-top:4px">사진 · 메일 글자<button id="psClear">지우기</button></div>
-    <div class="group"><textarea id="psText" style="min-height:118px" placeholder="사진에서 글자를 길게 눌러 「모두 선택 → 복사」 후 여기에 붙여 넣으세요"></textarea></div>
+    <div class="group"><textarea id="psText" style="min-height:118px" placeholder="${IS_ANDROID ? '사진 앱(구글 렌즈)에서 「텍스트 복사」' : '사진에서 글자를 길게 눌러 「모두 선택 → 복사」'} 후 여기에 붙여 넣으세요"></textarea></div>
     <div id="psOut"></div><div class="gfoot">항공 · 호텔 · 렌트카 예약 글은 예약 규칙으로, 나머지는 「날짜 · 시간 · 내용」 줄을 일정으로 읽어요.</div>`);
   let found = [];
   const run = () => {
