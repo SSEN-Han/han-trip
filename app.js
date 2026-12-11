@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -39,7 +39,7 @@ function parseConnect(text){
 }
 /* 홈 화면 앱으로 열렸는지 (아이폰은 사파리와 홈 화면 앱이 저장 공간을 따로 씀) */
 const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-/* 안드로이드(크롬): 앱 설치는 크롬이 주는 설치 창(beforeinstallprompt)으로, 없으면 메뉴 ⋮ → 「앱 설치」 안내. 알람(아이폰 단축어)은 안드로이드에서 숨김 */
+/* 안드로이드(크롬): 앱 설치는 크롬이 주는 설치 창(beforeinstallprompt)으로, 없으면 메뉴 ⋮ → 「앱 설치」 안내. 알람은 아이폰=단축어, 안드로이드=시계 앱 알람 화면(intent SET_ALARM) */
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
@@ -532,7 +532,7 @@ function renderPlan(keepScroll){
           ${e.detail || ly ? `<div class="m">${e.detail ? linkify(e.detail) : ''}${ly ? `${e.detail ? ' · ' : ''}<span class="lay">환승 대기 ${esc(ly.text)}${ly.move ? ' · ' + esc(ly.move) : ''}</span>` : ''}</div>` : ''}
           ${a ? `<div class="alm-when">⏰ ${esc(a)}</div>` : ''}
           ${files || mail ? `<div class="files">${files}${mail}</div>` : ''}
-        </div>${addrOf(e) ? `<button class="bigbtn" aria-label="주소 크게" data-i="${idx}">🔍</button>` : ''}${e.time && !IS_ANDROID ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
+        </div>${addrOf(e) ? `<button class="bigbtn" aria-label="주소 크게" data-i="${idx}">🔍</button>` : ''}${e.time ? `<button class="alm ${a ? 'on' : ''}" aria-label="알람" data-k="${esc(k)}">${ALM}</button>` : ''}</div></div>`; }).join('')}</div>`}`;
   }).join('');
   document.querySelectorAll('.dayh').forEach(h => h.onclick = () => { const k = h.dataset.d; closedDays.has(k) ? closedDays.delete(k) : closedDays.add(k); renderPlan(true); });
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
@@ -677,16 +677,26 @@ function openAlarm(k){
   const cur0 = alarms()[k];
   openSheet('알람', `<div class="ghead">${fD(pD(d))} ${esc(t)} · ${esc(title)}</div>
     <div class="group">${opts.map(([l,v]) => `<div class="cell press" data-v="${v}" data-l="${l}"><span class="body">${l}</span><span class="val">${v}</span></div>`).join('')}</div>
-    <div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요. <a href="#" id="almHow">만드는 법 ›</a></div>
+    ${IS_ANDROID ? `<div class="gfoot">시계 앱 알람 화면이 시각 · 이름이 채워진 채로 열려요. 저장만 누르세요.<br>시계 앱 알람은 날짜 없이 가장 가까운 그 시각에 울리니, 전날 맞춰 두세요.</div>` : `<div class="gfoot">아이폰 시계 앱에 알람이 만들어져요. 처음 한 번 단축어 "${esc(C.ALARM_SHORTCUT)}"가 있어야 해요. <a href="#" id="almHow">만드는 법 ›</a></div>
     <div class="group" id="almGuide" hidden style="font-size:15px;line-height:1.6;padding:12px 16px">단축어 앱 → ＋ → 이름 <b>${esc(C.ALARM_SHORTCUT)}</b> (띄어쓰기까지 똑같이)<br>
-    1. 검색에서 <b>알람 생성</b> 추가<br>2. 시간 칸(매번 묻기)을 눌러 <b>변수 선택 → 단축어 입력</b><br>3. 레이블은 <b>출장</b> 등 원하는 이름</div>
+    1. 검색에서 <b>알람 생성</b> 추가<br>2. 시간 칸(매번 묻기)을 눌러 <b>변수 선택 → 단축어 입력</b><br>3. 레이블은 <b>출장</b> 등 원하는 이름</div>`}
     ${cur0 ? '<div class="group" style="margin-top:20px"><div class="cell press" id="almOff" style="color:var(--danger)">알람 표시 지우기</div></div>' : ''}`);
   document.querySelectorAll('#sheetBody [data-v]').forEach(c => c.onclick = () => {
     const A = alarms(); A[k] = `${c.dataset.v} (${c.dataset.l})`; store.put('han-alarms', A); closeSheet(); renderPlan(true);
+    if(IS_ANDROID) return androidAlarm(c.dataset.v, title);
     location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(C.ALARM_SHORTCUT)}&input=text&text=${encodeURIComponent(c.dataset.v)}`;
   });
-  $('almHow').onclick = e => { e.preventDefault(); $('almGuide').hidden = !$('almGuide').hidden; };
+  if($('almHow')) $('almHow').onclick = e => { e.preventDefault(); $('almGuide').hidden = !$('almGuide').hidden; };
   if($('almOff')) $('almOff').onclick = () => { const A = alarms(); delete A[k]; store.put('han-alarms', A); closeSheet(); renderPlan(true); };
+}
+
+/* 안드로이드: 시계 앱의 알람 만들기 화면(SET_ALARM)을 시각 · 이름을 채워 엶. 앱으로 넘어가지 않으면 안내 */
+function androidAlarm(hm, title){
+  const [h, m] = hm.split(':').map(Number), msg = ('출장 · ' + title).slice(0, 60);
+  let left = false; const onHide = () => { if(document.hidden) left = true; };
+  document.addEventListener('visibilitychange', onHide);
+  location.href = `intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=${h};i.android.intent.extra.alarm.MINUTES=${m};S.android.intent.extra.alarm.MESSAGE=${encodeURIComponent(msg)};end`;
+  setTimeout(() => { document.removeEventListener('visibilitychange', onHide); if(!left) toast(`시계 앱이 열리지 않았어요 · 시계 앱에서 ${hm} 로 직접 맞춰 주세요`); }, 1800);
 }
 
 /* 문서 · 사진 · KEA 아이템 */
