@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.3.9';
+const APP_VERSION = '1.4.0';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -585,6 +585,35 @@ function askDelEvent(i){
   openSheet('일정 삭제', `<div class="note warn" style="margin:0 0 12px">${esc(e.date)} ${esc(e.time || '')} · ${esc(e.title)}<br>${e.mailUrl ? '메일에서 온 일정이에요. ' : ''}지우면 PC(ERP)에서도 사라져요.</div><button class="pbtn" id="evDel" style="background:#ff3b30">삭제</button>`);
   $('evDel').onclick = () => { saveEventOp('del', evMatch(e), null); closeSheet(); };
 }
+/* 붙여넣기로 일정 추가: 사진 글자(라이브 텍스트) · 메일 글자를 붙이면 HanFlight.parsePaste 로 후보를 만들고 고른 것만 넣음 */
+$('evPasteBtn').onclick = () => {
+  if(!cur) return;
+  openSheet('붙여넣기로 일정 추가', `<div class="ghead" style="margin-top:4px">사진 · 메일 글자<button id="psClear">지우기</button></div>
+    <div class="group"><textarea id="psText" style="min-height:118px" placeholder="사진에서 글자를 길게 눌러 「모두 선택 → 복사」 후 여기에 붙여 넣으세요"></textarea></div>
+    <div id="psOut"></div><div class="gfoot">항공 · 호텔 · 렌트카 예약 글은 예약 규칙으로, 나머지는 「날짜 · 시간 · 내용」 줄을 일정으로 읽어요.</div>`);
+  let found = [];
+  const run = () => {
+    const t = cur, txt = $('psText').value;
+    found = txt.trim() ? HanFlight.parsePaste(txt, { start: t.start, end: t.end }).map(e => Object.assign(e, { dup: hasEvent(t, e) })) : [];
+    const fresh = found.filter(e => !e.dup).length;
+    $('psOut').innerHTML = !txt.trim() ? '' : !found.length
+      ? '<div class="note warn">읽은 일정이 없어요. 「＋ 일정 추가」로 직접 적어 주세요.</div>'
+      : `<div class="note ok">일정 ${found.length}개를 찾았어요${found.length > fresh ? ` · 이미 있는 ${found.length - fresh}개는 뺐어요` : ''}. 고를 것만 남기고 추가하세요.</div>
+        <div class="group cgrp" style="margin-top:12px">${found.map((e, i) => `<label class="cell cand"><input type="checkbox" class="lck" data-i="${i}"${e.dup ? ' disabled' : ' checked'}><div class="body"><div class="t" style="font-size:15px">${fD(pD(e.date))} ${esc(e.time || '')} · ${esc(e.title)}${e.dup ? ' <span class="pill">이미 있음</span>' : ''}</div>${e.detail ? `<div class="m">${esc(e.detail)}</div>` : ''}</div></label>`).join('')}</div>
+        <button class="pbtn" id="psGo"></button>`;
+    const go = $('psGo'); if(!go) return;
+    const count = () => { const n = document.querySelectorAll('#psOut .lck:checked').length; go.textContent = `선택한 일정 추가 (${n})`; go.disabled = !n; };
+    document.querySelectorAll('#psOut .lck').forEach(x => x.onchange = count); count();
+    go.onclick = () => {
+      const pick = [...document.querySelectorAll('#psOut .lck:checked')].map(x => found[+x.dataset.i]);
+      pick.forEach(e => saveEventOp('add', null, { date: e.date, time: e.time || '', title: e.title, detail: e.detail || '', src: 'app' }));
+      closeSheet(); toast(`일정 ${pick.length}개를 추가했어요`);
+    };
+  };
+  $('psText').oninput = run;
+  $('psClear').onclick = () => { $('psText').value = ''; run(); $('psText').focus(); };
+  setTimeout(() => $('psText').focus(), 300);
+};
 $('evAddBtn').onclick = () => {
   if(!cur) return;
   openSheet('일정 추가', evForm({}) + '<div class="gfoot">ERP에 저장되어 PC에도 보여요. 인터넷이 없으면 연결될 때 저장해요.</div><button class="pbtn" id="evSave">추가</button>');

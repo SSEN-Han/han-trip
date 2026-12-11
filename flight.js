@@ -189,6 +189,61 @@
     });
     return res;
   }
-  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, parseCar, carEvents, legEvents, layovers, airportCode: code };
+  // 붙여넣기(사진 글자 · 메일 글자) → 일정 후보. 예약 메일 모양이면 그 규칙으로, 아니면 「날짜 + 시간 + 내용」 줄을 일정으로.
+  // opt.start · opt.end: 출장 기간(연도가 없는 날짜의 해를 정하고, 기간 밖 일정은 뺌). PC(assets/hantrip_flight.js)와 같은 파일.
+  function parsePaste(text, opt){
+    opt = opt || {};
+    const raw = String(text || '').replace(/[​-‏‪-‮⁠﻿]/g, '').replace(/ /g, ' ');
+    if(!raw.trim()) return [];
+    const out = [], seen = new Set();
+    const add = e => { if(!e || !e.date || !e.title) return; const k = `${e.date}|${e.time || ''}|${e.title}`; if(seen.has(k)) return; seen.add(k); out.push(e); };
+    try{ const p = parseMailBody(raw); (p.legs.length ? legEvents(p) : legEvents(parseFlights(raw))).forEach(add); }catch(e){}
+    try{ const c = parseCar(raw, ''); if(c) carEvents(c).forEach(add); }catch(e){}
+    try{ const h = parseHotel(raw, ''); if(h && h.inDate) hotelEvents(h).filter(e => e.date).forEach(add); }catch(e){}
+    const known = out.length;
+    const inTrip = A => A.filter(e => (!opt.start || e.date >= opt.start) && (!opt.end || e.date <= opt.end)).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+    if(known) return inTrip(out); // 예약 메일 모양이면 그 결과만(본문의 다른 날짜 줄은 섞지 않음)
+    // 일반 줄: 연도 없는 날짜는 출장 시작 해(12월 출장에 1월 날짜면 다음 해)
+    const y0 = +(String(opt.start || '').slice(0, 4)) || new Date().getFullYear(), m0 = +(String(opt.start || '').slice(5, 7)) || 1;
+    const MON = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, oct:10, nov:11, dec:12 };
+    const ymdOf = (y, m, d) => { y = +y || (+m < m0 - 6 ? y0 + 1 : y0); return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`; };
+    const DATE = [
+      [/(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})/, m => ymdOf(m[1], m[2], m[3])],
+      [/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/, m => ymdOf(m[1], m[2], m[3])],
+      [/(\d{1,2})\s*월\s*(\d{1,2})\s*일/, m => ymdOf(0, m[1], m[2])],
+      [/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?(?:\s+(\d{4}))?/i, m => ymdOf(m[3], MON[m[2].slice(0,3).toLowerCase()], m[1])],
+      [/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?/i, m => ymdOf(m[3], MON[m[1].slice(0,3).toLowerCase()], m[2])],
+      [/(?:^|[^\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/, m => ymdOf(0, m[1], m[2])]
+    ];
+    const TIME = /(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/gi;
+    const L = raw.split(/\n/).map(x => x.replace(/[\t ]+/g, ' ').trim()).filter(Boolean);
+    const hasDate = s => DATE.some(([re]) => re.test(s));
+    L.forEach((line, i) => {
+      let date = '', rest = line, at = 0;
+      for(const [re, f] of DATE){ const m = line.match(re); if(m){ const v = f(m); const [yy, mm, dd] = v.split('-').map(Number); if(mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31){ date = v; at = m.index; rest = line.replace(m[0], ' '); break; } } }
+      if(!date) return;
+      const times = []; rest = rest.replace(TIME, (s, a, h, mi, b) => { h = +h; const ap = String(a || b || '').toUpperCase(); if((ap === '오후' || ap === 'PM') && h < 12) h += 12; if((ap === '오전' || ap === 'AM') && h === 12) h = 0; if(h < 24) times.push(`${String(h).padStart(2,'0')}:${mi}`); return ' '; });
+      if(!times.length && at > 2) return; // 시간 없는 줄은 날짜로 시작할 때만(본문 속 날짜 언급은 뺌)
+      rest = rest.replace(/\((?:월|화|수|목|금|토|일|Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\)|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b,?/gi, ' ').replace(/\s*[:：]\s*,?\s*/g, ' · ').replace(/^[\s~\-–·,:：|]+|[\s~\-–·,:：|]+$/g, '').replace(/\s{2,}/g, ' ');
+      const prev = i > 0 && !hasDate(L[i - 1]) ? L[i - 1] : '', next = i + 1 < L.length && !hasDate(L[i + 1]) ? L[i + 1] : '';
+      let title = rest, detail = '';
+      if(!title || title.length < 2){ title = prev || next; detail = title === prev ? next : ''; }
+      else if(/^(체크인|체크아웃|check[- ]?in|check[- ]?out)$/i.test(title)){ title = /아웃|out/i.test(title) ? '호텔 체크아웃' : '호텔 체크인'; detail = prev; }
+      if(!title) return;
+      // 「PNQ → BKK AI6589」 모양: 항공편으로, 시간이 둘이면 도착도
+      const fl = title.match(/\b([A-Z]{3})\s*(?:→|->|-|–|~)\s*([A-Z]{3})\b/), no = (title.match(/\b([A-Z][A-Z0-9]|[A-Z0-9][A-Z])\s?(\d{2,4})\b/) || []);
+      if(fl && no[0]){
+        const f = no[1] + no[2], kind = KOREA.includes(fl[1]) ? '출국' : KOREA.includes(fl[2]) ? '귀국' : '출발';
+        add({ date, time: times[0] || '', title: `${kind} · ${f} · ${fl[1]} → ${fl[2]}`, detail: next && next !== title ? next.split(/\s*(?:→|->)\s*/)[0] : '', flight: f, leg: 'dep' });
+        if(times[1]) add({ date: times[1] < times[0] ? ymdOf(...(() => { const d = new Date(date + 'T00:00:00'); d.setDate(d.getDate() + 1); return [d.getFullYear(), d.getMonth() + 1, d.getDate()]; })()) : date, time: times[1], title: `도착 · ${f} · ${fl[2]}`, detail: next && next.includes('→') ? next.split(/\s*→\s*/)[1] || '' : '', flight: f, leg: 'arr' });
+        return;
+      }
+      // 이미 예약 규칙으로 읽은 같은 날 · 같은 시각 일정이면 건너뜀
+      if(out.slice(0, known).some(e => e.date === date && (e.time || '') === (times[0] || ''))) return;
+      add({ date, time: times[0] || '', title: title.slice(0, 160), detail: detail && detail !== title ? detail.slice(0, 200) : '' });
+    });
+    return inTrip(out);
+  }
+  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, parseCar, carEvents, legEvents, layovers, parsePaste, airportCode: code };
   if(typeof module !== 'undefined' && module.exports) module.exports = api; else root.HanFlight = api;
 })(typeof window !== 'undefined' ? window : globalThis);
