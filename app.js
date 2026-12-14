@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.4.3';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -733,6 +733,7 @@ function parseSms(txt){
   else if(/\((?=[\d*]*\*)[\d*]{4}\)/.test(s)) r.personal = true;   // 가려진 번호(7*4*) = 개인카드
   let m = s.match(/\b([A-Z]{3})\s*(-?[\d,]+(?:\.\d+)?)/);
   if(m){ r.cur = m[1]; r.amt = parseFloat(m[2].replace(/,/g,'')); }
+  else if((m = s.match(/(?:₹|\bRs\.?)\s*(-?[\d,]+(?:\.\d+)?)/))){ r.cur = 'INR'; r.amt = parseFloat(m[1].replace(/,/g,'')); }
   else if((m = s.match(/(-?[\d,]+)\s*원/))){ r.cur = 'KRW'; r.amt = parseInt(m[1].replace(/,/g,''), 10); }
   const d = s.match(/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})/);
   if(d){ const now = new Date(); let y = now.getFullYear(); if(+d[1] > now.getMonth() + 2) y--;
@@ -747,6 +748,23 @@ function parseSms(txt){
   r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
   return r;
 }
+/* 경비 단위 목록 (2026-12-15): 기본 7개 + 직접 넣은 통화(이 폰에 계속 남음) + 이 출장에 쓴 통화 + 「＋ 직접 입력」. 카드 문자에서 읽은 새 통화도 자동으로 남김 */
+const BASE_CURS = ['KRW','EUR','USD','JPY','GBP','CHF','CNY'];
+const customCurs = () => store.json('han-curs', []);
+function rememberCur(c){ if(!/^[A-Z]{3}$/.test(c || '') || BASE_CURS.includes(c)) return; const L = customCurs(); if(!L.includes(c)){ L.push(c); store.put('han-curs', L); } }
+const unitList = extra => [...new Set([...BASE_CURS, ...customCurs(), ...costs.map(r => r.u).filter(u => /^[A-Z]{3}$/.test(u || '')), extra].filter(Boolean))];
+function fillCurSel(el, pick){
+  const keep = pick || (el.value !== '__new' && el.value) || 'KRW', L = unitList(keep);
+  el.innerHTML = L.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('') + '<option value="__new">＋ 직접 입력</option>';
+  el.value = keep; el.dataset.prev = keep;
+}
+function pickCur(el){
+  if(el.value === '__new'){
+    const v = (prompt('통화 코드 3글자 (예: INR, THB, VND)', '') || '').trim().toUpperCase();
+    if(/^[A-Z]{3}$/.test(v)){ rememberCur(v); fillCurSel(el, v); } else { el.value = el.dataset.prev || 'KRW'; if(v) toast('통화는 영문 3글자로 넣어 주세요'); }
+  }
+  el.dataset.prev = el.value;
+}
 const shortName = c => String(c || '').replace(/\(주\)|주식회사|\(유\)/g, '').trim();
 const customBills = () => store.json('han-billto', []);
 function buildBillTo(){
@@ -755,6 +773,7 @@ function buildBillTo(){
   const keep = $('f-a').value;
   $('f-a').innerHTML = opts.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('') + '<option value="__new">＋ 직접 입력</option>';
   $('f-a').value = opts.includes(keep) ? keep : 'SSEN'; if($('f-a').value !== '__new') $('f-a2').style.display = 'none'; paintBill();
+  fillCurSel($('f-u'));
 }
 function paintBill(){ const v = $('f-a').value; $('f-a').classList.toggle('ssen-sel', v === 'SSEN'); $('f-a').classList.toggle('client-sel', v !== 'SSEN' && v !== '__new'); }
 $('f-a').addEventListener('change', () => { const n = $('f-a').value === '__new'; $('f-a2').style.display = n ? '' : 'none'; if(n) $('f-a2').focus(); paintBill(); });
@@ -762,7 +781,7 @@ function fillFromSms(){
   const raw = $('sms').value.trim(); if(!raw){ $('smsMsg').innerHTML = ''; return; }
   const r = parseSms(raw);
   $('f-a').value = 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
-  $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; $('f-u').value = r.cur || 'KRW';
+  $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; rememberCur(r.cur); fillCurSel($('f-u'), r.cur || 'KRW');
   $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
   $('f-ab').value = r.card ? `${r.payer || C.PAYER_PREFIX}(${r.card})` : r.personal ? '개인' : '';
   ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
@@ -778,7 +797,7 @@ $('clearBtn').onclick = clearSms;
 $('rcptNo').onclick = () => { const nums = costs.map(r => parseInt(r.i, 10)).filter(n => !isNaN(n)); $('f-i').value = String((nums.length ? Math.max(...nums) : 0) + 1); };
 $('rcptDash').onclick = () => { $('f-i').value = '-'; };
 const reAmt = () => { const v = parseFloat(String($('f-x').value).replace(/,/g,'')); if(!isNaN(v)) $('f-x').value = inAmt(v, $('f-u').value); };
-$('f-x').addEventListener('blur', reAmt); $('f-u').addEventListener('change', reAmt);
+$('f-x').addEventListener('blur', reAmt); $('f-u').addEventListener('change', () => { pickCur($('f-u')); reAmt(); });
 function addExpense(force){
   if(!meta){ $('addMsg').innerHTML = '<div class="note err">이 출장에 경비 내역서가 연결되어 있지 않아요. ERP에서 경비 시트를 등록해 주세요.</div>'; return; }
   const amt = parseFloat(String($('f-x').value).replace(/,/g, ''));
@@ -928,7 +947,7 @@ function editCost(id){
   if(!r.pending && !(navigator.onLine && token())){ toast('인터넷이 연결되어 있을 때 고칠 수 있어요'); return; }
   const co = shortName((note && note.company) || (cur && tripCache(cur.id).company) || '');
   const bills = [...new Set(['SSEN', ...(co ? [co] : []), ...customBills(), r.a].filter(Boolean))];
-  const units = [...new Set(['KRW', 'EUR', 'USD', 'JPY', r.u].filter(Boolean))];
+  const units = unitList(r.u);
   const opt = (L, v) => L.map(o => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('');
   const iso = /^\d{4}-\d{2}-\d{2}/.test(r.e) ? r.e.slice(0, 10) : '';
   openSheet('경비 수정', `<div class="group frm">
@@ -937,7 +956,7 @@ function editCost(id){
     <div class="cell"><span class="body">날짜</span><input id="ce-e" type="date" value="${esc(iso)}"></div>
     <div class="cell"><span class="body">영수증</span><input id="ce-i" value="${esc(r.i || '-')}"></div>
     <div class="cell"><span class="body">내역</span><input id="ce-m" value="${esc(r.m)}"></div>
-    <div class="cell"><span class="body">단위</span><select id="ce-u">${opt(units, r.u)}</select></div>
+    <div class="cell"><span class="body">단위</span><select id="ce-u">${opt(units, r.u)}<option value="__new">＋ 직접 입력</option></select></div>
     <div class="cell"><span class="body">금액</span><input id="ce-x" inputmode="decimal" value="${esc(String(r.x).replace(/,/g, ''))}"></div>
     <div class="cell"><span class="body">결제</span><input id="ce-ab" value="${esc(r.ab)}"></div></div>
     ${r.pending ? '' : `<div class="ghead">영수증 파일</div><div class="rcbox">${rcCardOf(r) || '<div class="gfoot" style="margin:0">영수증 칸에 번호를 넣고 저장하면 파일을 붙일 수 있어요.</div>'}${fileOf(r) ? `<div class="rcbtns"><button class="sbtn" data-rc-open="${esc(r.at)}">열기</button><button class="sbtn" data-rc-pick="${esc(r.at)}">바꾸기</button><button class="sbtn red" id="rcDel">떼기</button></div>` : ''}</div><div class="gfoot" id="rcMsg">드라이브 「${esc(meta ? meta.title : '경비 파일')} 영수증」 폴더에 #번호_내역_통화금액 이름으로 저장하고 영수증 칸에 링크를 걸어요. PC와 같은 폴더예요.</div>`}
@@ -946,10 +965,11 @@ function editCost(id){
   bindRc('#sheetBody');
   if($('rcDel')) $('rcDel').onclick = () => { const b = $('rcDel'); if(!b.dataset.sure){ b.dataset.sure = '1'; b.textContent = '정말 떼기'; $('rcMsg').innerHTML = '<span style="color:var(--danger)">영수증 칸 링크를 지우고 파일은 드라이브 휴지통으로 보내요. 영수증 번호는 그대로예요.</span>'; return; } detachRc(r); };
   const a = $('ce-a'); a.onchange = () => { $('ce-a2w').style.display = a.value === '__new' ? '' : 'none'; a.className = a.value === 'SSEN' ? 'ssen' : 'client'; };
+  $('ce-u').dataset.prev = r.u || 'KRW'; $('ce-u').onchange = () => pickCur($('ce-u'));
   $('ceSave').onclick = () => {
     let bill = a.value === '__new' ? $('ce-a2').value.trim() : a.value; if(!bill){ toast('청구처를 넣어 주세요'); return; }
     if(a.value === '__new'){ const L = customBills(); if(!L.includes(bill)){ L.push(bill); store.put('han-billto', L); } }
-    const u = $('ce-u').value, xv = Number($('ce-x').value.replace(/[^\d.-]/g, ''));
+    const u = $('ce-u').value; rememberCur(u); const xv = Number($('ce-x').value.replace(/[^\d.-]/g, ''));
     if(!$('ce-m').value.trim() || isNaN(xv)){ toast('내역과 금액을 확인해 주세요'); return; }
     const row = { a: bill, e: $('ce-e').value, i: $('ce-i').value.trim() || '-', m: $('ce-m').value.trim(), u, x: inAmt(xv, u), ab: $('ce-ab').value.trim() };
     if(r.pending){
