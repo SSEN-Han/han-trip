@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.2';
+const APP_VERSION = '1.5.3';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -803,11 +803,11 @@ const inAmt = (v, c) => { const n = Number(v); return DEC2.includes(c) || n % 1 
 const SMS_NAMES = { '조*호': 'CHO', '박*성': 'PARK' };
 const SMS_TAIL = /고객센터|^※|카드사 홈페이지|해외원화결제/;   // 사용처 줄 아래 안내문
 function parseSms(txt){
-  const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(x => x && !/채널 추가|마케팅|누적|잔액/.test(x));
+  const lines = txt.replace(/\[Web발신\]/g, '').split(/\n/).map(x => x.replace(/\s+/g, ' ').replace(/\s*총?누적.*$|\s*잔액.*$/, '').trim()).filter(x => x && !/채널 추가|마케팅/.test(x));   // 누적 · 잔액은 그 뒤만 지움 (한 줄 문자도 읽게)
   const s = lines.join(' ').replace(/\s+/g, ' ').trim(), r = {};
   const nm = Object.keys(SMS_NAMES).find(k => s.includes(k)); if(nm) r.payer = SMS_NAMES[nm];
   const c = s.match(/\((\d{4})\)/); if(c) r.card = c[1];
-  else if(/\((?=[\d*]*\*)[\d*]{4}\)/.test(s)) r.personal = true;   // 가려진 번호(7*4*) = 개인카드
+  else if(/\((?=[\d*]*\*)[\d*]{4}\)/.test(s) || /[가-힣](?=[\d*]*\*)[\d*]{4}승인/.test(s)) r.personal = true;   // 하나3*0*승인 처럼 괄호 없이 가린 번호도   // 가려진 번호(7*4*) = 개인카드
   let m = s.match(/\b([A-Z]{3})\s*(-?[\d,]+(?:\.\d+)?)/);
   if(m){ r.cur = m[1]; r.amt = parseFloat(m[2].replace(/,/g,'')); }
   else if((m = s.match(/(?:₹|\bRs\.?)\s*(-?[\d,]+(?:\.\d+)?)/))){ r.cur = 'INR'; r.amt = parseFloat(m[1].replace(/,/g,'')); }
@@ -822,6 +822,10 @@ function parseSms(txt){
     if(!rest && di >= 0) for(let k = di + 1; k < lines.length; k++){ const L = lines[k]; if(/^※/.test(L)) break; if(SMS_TAIL.test(L) || /^[(（■□]/.test(L)) continue; rest = L; break; }
     rest = rest.replace(/누적.*$|잔액.*$/, '').trim(); if(rest) r.shop = rest; }
   if(!r.shop && lines.length && !/\d{1,2}\/\d{1,2}|원|승인|^[■□※]/.test(lines[0])) r.shop = lines[0];   // 알림톡: 첫 줄이 사용처
+  // 1.5.3 개인 카드: 가린 번호 · 카드 이름 · 성 (개인 여행 결제 칸 「카드종류_성」)
+  let k = s.match(/([가-힣A-Za-z+]+)\s*\(((?=[\d*]*\*)[\d*]{4})\)/) || s.match(/((?:[A-Za-z]+\+?\s*)?[가-힣]+)((?=[\d*]*\*)[\d*]{4})승인/);
+  if(k){ r.mask = k[2]; r.cardName = k[1].replace(/\s+/g, ''); }
+  const sn = s.match(/([가-힣])\*[가-힣]/); if(sn) r.sur = sn[1];
   r.cancel = /취소/.test(s); r.overseas = /해외/.test(s);
   return r;
 }
@@ -854,13 +858,24 @@ function buildBillTo(){
 }
 function paintBill(){ const v = $('f-a').value; $('f-a').classList.toggle('ssen-sel', v === 'SSEN'); $('f-a').classList.toggle('client-sel', v !== 'SSEN' && v !== '개인' && v !== '__new'); }
 $('f-a').addEventListener('change', () => { const n = $('f-a').value === '__new'; $('f-a2').style.display = n ? '' : 'none'; if(n) $('f-a2').focus(); paintBill(); });
+/* 개인 여행 결제 칸: 카드종류_성 (예: MG+하나_HAN · 롯데_HAN · ○○_KIM). 한 번 고쳐 저장하면 같은 카드(가린 번호 + 성)는 다음부터 그 이름 */
+const CARD_ALIAS = { '라스베가스': '롯데' };
+const SUR_EN = { '한': 'HAN', '김': 'KIM', '조': 'CHO', '박': 'PARK', '이': 'LEE', '최': 'CHOI', '정': 'JUNG' };
+let smsCardKey = '';
+function pCardLabel(r){
+  const L = store.json('han-pcards', {}), key = (r.mask || '') + '|' + (r.sur || '');
+  if(r.mask && L[key]) return L[key];
+  const nm = CARD_ALIAS[r.cardName] || r.cardName;
+  return nm ? `${nm}_${SUR_EN[r.sur] || C.PAYER_PREFIX}` : '개인';
+}
 function fillFromSms(){
   const raw = $('sms').value.trim(); if(!raw){ $('smsMsg').innerHTML = ''; return; }
   const r = parseSms(raw);
   $('f-a').value = cur && cur.personal ? '개인' : 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
   $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; rememberCur(r.cur); fillCurSel($('f-u'), r.cur || 'KRW');
   $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
-  $('f-ab').value = r.card ? `${r.payer || C.PAYER_PREFIX}(${r.card})` : r.personal ? '개인' : '';
+  $('f-ab').value = r.card ? `${r.payer || C.PAYER_PREFIX}(${r.card})` : r.personal ? (cur && cur.personal ? pCardLabel(r) : '개인') : '';
+  smsCardKey = cur && cur.personal && r.personal && r.mask ? r.mask + '|' + (r.sur || '') : '';
   ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
   const miss = [!r.date && '날짜', !r.shop && '내역', r.amt == null && '금액', !r.card && !r.personal && '카드'].filter(Boolean);
   $('smsMsg').innerHTML = r.cancel ? '<div class="note warn">취소 문자예요. 금액을 마이너스로 넣었어요.</div>'
@@ -869,7 +884,7 @@ function fillFromSms(){
   $('addMsg').innerHTML = '';
 }
 let fillT; $('sms').addEventListener('input', () => { clearTimeout(fillT); fillT = setTimeout(fillFromSms, 250); });
-function clearSms(){ $('sms').value = ''; $('smsMsg').innerHTML = ''; $('addMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => { $(id).value = ''; $(id).classList.remove('miss'); }); $('f-u').value = 'KRW'; $('f-i').value = '-'; }
+function clearSms(){ smsCardKey = ''; $('sms').value = ''; $('smsMsg').innerHTML = ''; $('addMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => { $(id).value = ''; $(id).classList.remove('miss'); }); $('f-u').value = 'KRW'; $('f-i').value = '-'; }
 $('clearBtn').onclick = clearSms;
 $('rcptNo').onclick = () => { const nums = costs.map(r => parseInt(r.i, 10)).filter(n => !isNaN(n)); $('f-i').value = String((nums.length ? Math.max(...nums) : 0) + 1); };
 $('rcptDash').onclick = () => { $('f-i').value = '-'; };
@@ -889,6 +904,7 @@ function addExpense(force){
     if(dup){ $('addMsg').innerHTML = `<div class="note warn">${meta.personal ? '이미 있는 경비' : dup.at + '행'}과 날짜 · 금액 · 카드가 같아요. 중복인가요?<button id="forceAdd">그래도 추가</button></div>`; $('forceAdd').onclick = () => addExpense(true); return; }
   }
   if($('f-a').value === '__new'){ const L = customBills(); if(!L.includes(bill)){ L.push(bill); store.put('han-billto', L); } }
+  if(smsCardKey && row.ab){ const L = store.json('han-pcards', {}); L[smsCardKey] = row.ab; store.put('han-pcards', L); smsCardKey = ''; }
   const raw = $('sms').value.trim();
   const qid = Date.now() + Math.random().toString(36).slice(2,6);
   costs.push(Object.assign({ at: '…', pending: true, qid }, row));
@@ -1211,13 +1227,14 @@ let fetching = false;
 async function fetchAll(){
   if(!token()){ login(); return; }
   if(fetching) return; fetching = true; $('fetchBtn').classList.add('busy');
-  const steps = ['ERP 출장 · 일정', '경비 · 프로젝트 노트 · PDF', '빠진 경유편', '새 예약 메일'];
-  const prog = i => openSheet('가져오기', `<div class="group">${steps.map((x, k) => `<div class="cell"><span class="body">${x}</span><span>${k < i ? '✓' : k === i ? '<span class="spin"></span>' : ''}</span></div>`).join('')}</div>`);
+  const P = cur && cur.personal ? cur : null;   // 1.5.3: 개인 여행 안에서 누르면 ERP 출장 · 경비 · 노트 단계는 건너뜀
+  const steps = P ? ['내 개인 여행 · 경비', '빠진 경유편', '새 예약 메일'] : ['ERP 출장 · 일정', '경비 · 프로젝트 노트 · PDF', '빠진 경유편', '새 예약 메일'];
+  const prog = n => { const i = P ? Math.max(0, n - 1) : n; return openSheet('가져오기', `<div class="group">${steps.map((x, k) => `<div class="cell"><span class="body">${x}</span><span>${k < i ? '✓' : k === i ? '<span class="spin"></span>' : ''}</span></div>`).join('')}</div>`); };
   const cands = []; let mailErr = '';
   try{
     prog(0); await sync(false);
-    prog(1);
-    for(const t of activeTrips()){
+    if(!P) prog(1);
+    for(const t of P ? [trips.find(x => x.id === P.id) || P] : activeTrips()){
       try{ const d = await loadDetail(t); saveTripCache(t.id, { note: d.note, meta: d.meta, company: d.note && d.note.company, costs: d.rows });
         if(cur && cur.id === t.id){ note = d.note; meta = d.meta; setCosts(t, d.rows); renderInfo(); if(!t.personal) renderDocs(); buildBillTo(); renderCosts(); } }catch(e){ if(e instanceof NeedLogin) throw e; }
       if(!t.personal) await downloadFiles(t, true);
@@ -1225,7 +1242,7 @@ async function fetchAll(){
     gotKeys = new Set(await fkeys());
     prog(2);
     const seen = new Set(), push = (e, src, fixed) => { const k = `${e.date}|${e.time}|${e.flight || e.title}`; if(seen.has(k)) return; seen.add(k); cands.push({ e, src, fixed }); };
-    for(const t of activeTrips()){
+    for(const t of P ? [trips.find(x => x.id === P.id) || P] : activeTrips()){
       const done = new Set();
       for(const ev of (t.raw.events || [])){
         const mid = mailIdOf(ev.mailUrl); if(!mid) continue;
@@ -1277,7 +1294,7 @@ function showCands(cands, mailErr){
     return `<div class="group cgrp" data-g="${gi}" style="margin-top:12px"><div class="cell cand ghd"><input type="checkbox" class="gck"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px"><b>${esc(head)}</b> ${esc(who(g.legs[0]))}</div>${pick}</div></div>`
       + g.legs.map((e, li) => `<label class="cell cand" style="padding-left:44px"><input type="checkbox" class="lck" data-l="${li}"${g.t ? ' checked' : ' disabled'}><div class="body"><div class="t" style="font-size:15px">${fD(pD(e.date))} ${esc(e.time)} · ${esc(e.title)}</div>${e.detail ? `<div class="m">${esc(e.detail)}</div>` : ''}</div></label>`).join('') + '</div>';
   }).join('');
-  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">ERP · 경비 · PDF는 최신으로 맞췄어요. 같은 예약의 구간은 한 묶음으로 같은 출장에 들어가요.</div>${html}<button class="pbtn" id="candGo"></button>${rescan}${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
+  openSheet('가져오기 결과', `<div class="gfoot" style="margin-top:0">${cur && cur.personal ? "개인 여행 · 경비를" : "ERP · 경비 · PDF는"} 최신으로 맞췄어요. 같은 예약의 구간은 한 묶음으로 같은 출장에 들어가요.</div>${html}<button class="pbtn" id="candGo"></button>${rescan}${mailErr ? `<div class="gfoot">메일 확인 실패: ${esc(mailErr)}</div>` : ''}`);
   bindRescan();
   const count = () => { $('candGo').textContent = `선택한 일정 추가 (${document.querySelectorAll('.cgrp .lck:checked').length})`; };
   document.querySelectorAll('.cgrp').forEach(box => { const g = groups[+box.dataset.g], gck = box.querySelector('.gck'), L = [...box.querySelectorAll('.lck')], sel = box.querySelector('.gsel');
