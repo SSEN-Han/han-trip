@@ -261,3 +261,16 @@ body.listmode .verline{position:fixed;left:0;right:0;bottom:0;z-index:25;margin:
 .mailv .mb a{color:var(--primary)}
 /* 붙여넣기로 일정 추가 */
 .addrow{display:flex;gap:10px;margin:12px 16px 0}.addrow .addev{margin:0;width:auto;flex:1}
+
+/* 1.5.4: 공유 링크 · 받은 사람 화면 · 할 일 담당 */
+.shbox .cell .t{font-weight:600}
+.who{flex:none;margin-left:8px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.3px;border:0;font-family:inherit}
+.who.HAN{background:#e5f0ff;color:#0a64d6}.who.KIM{background:#ffe9ef;color:#d02d5c}
+[data-theme=dark] .who.HAN{background:#0a2f5c;color:#8ec2ff}[data-theme=dark] .who.KIM{background:#4a1526;color:#ff9db8}
+.seg{display:flex;flex:none;margin:0 6px;border-radius:8px;overflow:hidden;background:var(--surface-2)}
+.seg[hidden]{display:none}
+.seg b{padding:5px 9px;font-size:12px;color:var(--ink-sub);cursor:pointer}.seg b.on.HAN{background:#0a64d6;color:#fff}.seg b.on.KIM{background:#d02d5c;color:#fff}
+.vbar{display:none;margin:6px 16px 0;padding:10px 14px;border-radius:12px;background:var(--surface);font-size:14px;line-height:1.5;color:var(--ink-sub)}
+.vbar b{color:var(--ink)}
+body.viewer .vbar{display:block}
+body.viewer #setBtn,body.viewer #navLeft,body.viewer .addrow,body.viewer #dlBox,body.viewer #t-plan>.gfoot,body.viewer .alm,body.viewer .alm-when,body.viewer #tabbar [data-t=docs],body.viewer #t-cost>*:not(.vk),body.viewer #costSort{display:none!important}

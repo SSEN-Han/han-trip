@@ -35,7 +35,8 @@
     <p class="lsub" id="infoSub"></p>
     <div class="hero" id="hero"></div>
     <div id="tplBan"></div>
-    <div class="group" style="margin-top:22px"><div class="cell"><input id="todoNew" style="text-align:left" placeholder="할 일 추가 (단계는 &gt; 로 구분)" enterkeyhint="done"><button class="sbtn" id="todoAddBtn">추가</button></div></div>
+    <div id="shareBox"></div>
+    <div class="group" style="margin-top:22px"><div class="cell"><input id="todoNew" style="text-align:left" placeholder="할 일 추가 (단계는 &gt; 로 구분)" enterkeyhint="done"><span class="seg" id="todoWho" hidden></span><button class="sbtn" id="todoAddBtn">추가</button></div></div>
     <div class="ghead" id="todoHead"></div>
     <div class="group" id="todo"></div>
     <div class="group" id="doneBox" style="margin-top:8px" hidden><div class="dtog" id="doneTog"><b>▶</b><span id="doneTogT"></span></div><div id="todoDone" hidden></div></div>
@@ -45,6 +46,7 @@
   <section class="tab" id="t-plan" data-title="일정">
     <h1 class="large">일정</h1>
     <p class="lsub" id="planSub"></p>
+    <div class="vbar" id="vbarP"></div>
     <div id="ptBar"></div>
     <div id="dlBox"></div>
     <div class="addrow"><button class="addev" id="evAddBtn">＋ 일정 추가</button><button class="addev" id="evPasteBtn">📋 붙여넣기</button></div>
@@ -65,7 +67,8 @@
   </section>
 
   <section class="tab" id="t-cost" data-title="경비">
-    <h1 class="large">경비</h1>
+    <h1 class="large vk">경비</h1>
+    <div class="vbar vk" id="vbarC"></div>
     <p class="lsub">카드 문자를 붙여넣으면 7칸이 채워지고, 추가를 누르면 경비 내역서에 바로 기록돼요.</p>
     <div class="ghead">경비 내역서</div>
     <div class="group" id="sheetCard"></div>
@@ -88,11 +91,11 @@
     <button class="pbtn" id="addBtn">추가</button>
     <div id="addMsg"></div>
 
-    <div class="ghead">사용 총액</div>
-    <div class="group" id="sumBox"></div>
+    <div class="ghead vk">사용 총액</div>
+    <div class="group vk" id="sumBox"></div>
 
-    <div class="ghead"><span>기록된 경비 · <span id="costCount"></span></span><button id="costSort">최신순 ↓</button></div>
-    <div class="group" id="costs"></div>
+    <div class="ghead vk"><span>기록된 경비 · <span id="costCount"></span></span><button id="costSort">최신순 ↓</button></div>
+    <div class="group vk" id="costs"></div>
   </section>
 </div>
 </main>

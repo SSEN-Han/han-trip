@@ -1,17 +1,27 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.3';
+const APP_VERSION = '1.5.4';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
 /* ---------- 공통 ---------- */
 const $ = id => document.getElementById(id);
 const mem = {};
+/* 1.5.4: 공유 링크(…#view=중계주소|공유번호)로 연 보기 화면 — 연결 없는 폰은 저장해 둔 링크로 다시 엶. 저장 칸은 v: 로 따로 씀 */
+const VIEWRAW = (() => {
+  if(DEMO) return window.HAN_DEMO.view ? 'demo|demo' : '';
+  const m = location.hash.match(/view=([^&\s]+)/);
+  try{
+    if(m){ let r; try{ r = decodeURIComponent(m[1]); }catch(e){ r = m[1]; } localStorage.setItem('han-viewlink', r); return r; }
+    return localStorage.getItem('han-conn') ? '' : (localStorage.getItem('han-viewlink') || '');
+  }catch(e){ return ''; }
+})();
+const SP = VIEWRAW ? 'v:' : '';
 const store = {
-  get(k){ try{ return localStorage.getItem(k); }catch(e){ return k in mem ? mem[k] : null; } },
-  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){ mem[k] = v; } },
-  del(k){ try{ localStorage.removeItem(k); }catch(e){ delete mem[k]; } },
+  get(k){ k = SP + k; try{ return localStorage.getItem(k); }catch(e){ return k in mem ? mem[k] : null; } },
+  set(k,v){ k = SP + k; try{ localStorage.setItem(k,v); }catch(e){ mem[k] = v; } },
+  del(k){ k = SP + k; try{ localStorage.removeItem(k); }catch(e){ delete mem[k]; } },
   json(k, d){ try{ const v = this.get(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
   put(k, v){ this.set(k, JSON.stringify(v)); }
 };
@@ -29,7 +39,9 @@ function kstNow(){ const d = new Date(Date.now() + 9*3600e3); return d.toISOStri
 const conn = () => store.json('han-conn', null);
 /* 회사 주소(…/a/macros/ssen-eng.com/s/…)는 로그인 화면으로 넘어가 앱에서 못 씀 → 일반 주소(…/macros/s/…)로 */
 const plainUrl = u => String(u || '').trim().replace(/\/a\/macros\/[^\/]+\/(s\/)/, '/macros/$1');
-function token(){ if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? { url: plainUrl(c.url), key: c.key } : null; }
+const VIEW = (() => { if(!VIEWRAW) return null; const [u, tok] = VIEWRAW.split('|'); return DEMO ? { url: 'demo', tok: 'demo' } : /^https:\/\/script\.google\.com\//.test(u) && tok ? { url: plainUrl(u), tok } : null; })();
+const WHO = ['HAN', 'KIM'];
+function token(){ if(VIEW && !DEMO) return { url: VIEW.url, key: '' }; if(DEMO) return { url: 'demo', key: 'demo' }; const c = conn(); return c && c.url && c.key ? { url: plainUrl(c.url), key: c.key } : null; }
 /* 연결 링크(…#connect=주소|키) 또는 「주소|키」 글에서 주소 · 키 꺼내기 */
 function parseConnect(text){
   const s = String(text || '').trim(); let raw = s;
@@ -75,10 +87,11 @@ class NeedLogin extends Error {}
 async function rpc(action, args = {}){
   if(DEMO) return window.HAN_DEMO.rpc(action, args);
   const c = token(); if(!c) throw new NeedLogin();
-  const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: c.key, action }, args)) });
+  const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign(VIEW ? { share: VIEW.tok, action } : { key: c.key, action }, args)) });
   if(!r.ok){ const e = new Error('HTTP ' + r.status); e.status = r.status >= 500 ? r.status : 503; throw e; }
   const j = await r.json();
-  if(!j.ok){ if(j.error === 'BAD_KEY'){ store.put('han-badkey', { url: c.url, at: Date.now() }); store.del('han-conn'); toast('연결 키가 맞지 않아요. 키를 다시 받아 주세요'); throw new NeedLogin(); } const e = new Error(j.error); e.status = 400; throw e; }
+  if(!j.ok){ if(VIEW && j.error === 'NO_SHARE'){ viewOff(); throw new NeedLogin(); }
+    if(j.error === 'BAD_KEY'){ store.put('han-badkey', { url: c.url, at: Date.now() }); store.del('han-conn'); toast('연결 키가 맞지 않아요. 키를 다시 받아 주세요'); throw new NeedLogin(); } const e = new Error(j.error); e.status = 400; throw e; }
   return j.data;
 }
 async function myEmail(){ return store.get('han-email') || ''; }
@@ -220,7 +233,7 @@ async function writeExpense(op){
   return r.row;
 }
 async function writeTodo(op){
-  const r = await rpc('todo', { tripId: op.tripId, op: op.action, k: op.key, done: op.done, n: op.n, item: op.item, items: op.items, keys: op.keys });
+  const r = await rpc('todo', { tripId: op.tripId, op: op.action, k: op.key, done: op.done, n: op.n, item: op.item, items: op.items, keys: op.keys, who: op.who });
   const tr = trips.find(t => t.id === op.tripId); if(tr && r && r.prep){ tr.raw.prep = r.prep; tr.rev = r.rev; }
 }
 
@@ -405,7 +418,8 @@ function openTrip(id){
   fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
   if(cur.personal){   // 1.5.2: 개인 여행도 하단 메뉴 4칸 (문서·사진만 잠금), 경비는 개인 파일 「경비」 탭
     tplBan = null; renderInfo(); renderPlan(); renderCosts(); buildBillTo(); showTab('info');
-    if(token() && navigator.onLine) loadTripDetail(cur, false);
+    if(token() && navigator.onLine) loadTripDetail(cur, !VIEW);   // 1.5.4: 개인 여행도 일정 첨부(PDF)를 받아 둠
+    renderView();
     return;
   }
   tplBan = null; applyTpl(cur);
@@ -421,7 +435,8 @@ async function loadTripDetail(t, withFiles){
     note = d.note; meta = d.meta; setCosts(t, d.rows);
     saveTripCache(t.id, { note, meta, company: note && note.company, costs: d.rows });
     renderInfo(); if(!t.personal) renderDocs(); buildBillTo(); renderCosts();
-    if(withFiles && cur === t && !t.personal) await downloadFiles(t);
+    renderView();
+    if(withFiles && cur === t && !VIEW) await downloadFiles(t);
   }catch(e){ if(e instanceof NeedLogin){ renderDl(); } }
 }
 function showTab(t){
@@ -437,31 +452,35 @@ window.addEventListener('scroll', onScroll, { passive: true });
 function todoItems(t){
   const p = t.raw.prep || {}, done = p.done || {}, step = p.step || {}, items = p.items || [], order = p.order || [], out = [], used = new Set();
   const byId = Object.fromEntries(items.map(x => [x.id, x]));
-  const push = (key, text, steps, tag) => { if(used.has(key)) return; used.add(key);
+  const push = (key, text, steps, tag, who) => { if(used.has(key)) return; used.add(key);
     const n = steps && steps.length ? Math.min(+step[key] || 0, steps.length) : 0;
-    out.push({ key, text, steps, tag, n, done: !!done[key] || !!(steps && steps.length && n >= steps.length) }); };
-  order.forEach(k => { if(byId[k]) push(k, byId[k].title, byId[k].steps); else if(k.startsWith('sug:')) push(k, k.slice(4), null, '추천'); });
-  items.forEach(x => push(x.id, x.title, x.steps));
+    out.push({ key, text, steps, tag, who: who === 'KIM' ? 'KIM' : 'HAN', n, done: !!done[key] || !!(steps && steps.length && n >= steps.length) }); };
+  order.forEach(k => { if(byId[k]) push(k, byId[k].title, byId[k].steps, null, byId[k].who); else if(k.startsWith('sug:')) push(k, k.slice(4), null, '추천'); });
+  items.forEach(x => push(x.id, x.title, x.steps, null, x.who));
   return out.filter(x => x.text || (x.steps && x.steps.length));
 }
 function renderInfo(){
   const t = cur, co = (note && note.company) || tripCache(t.id).company || '';
-  $('infoSub').innerHTML = t.personal ? `<b>✈︎ ${esc(t.code)}</b> · 나만 보는 개인 여행` : `<b>${esc(t.code)}</b>${co ? ' · ' + esc(co) : ''}`;
+  $('infoSub').innerHTML = VIEW ? `<b>✈︎ ${esc(t.code)}</b> · ${sharedBy(t)}` : t.personal ? `<b>✈︎ ${esc(t.code)}</b> · ${t.raw.share ? '공유 중인 개인 여행' : '나만 보는 개인 여행'}` : `<b>${esc(t.code)}</b>${co ? ' · ' + esc(co) : ''}`;
   const a = t.start ? pD(t.start) : null, b = t.end ? pD(t.end) : a, n = a ? Math.round((b - a) / 864e5) + 1 : 0;
   $('hero').innerHTML = `<div class="wide"><span class="kind">${esc(t.kind)}</span></div>
     <div class="wide"><div><div class="k">기간</div><div class="v">${a ? `${fD(a)} ~ ${fD(b)}` : '미정'}</div></div>${n ? `<span class="pill">${n-1}박 ${n}일</span>` : ''}</div>
-    ${t.personal ? `<div class="wide"><div><div class="k">저장</div><div class="v">내 구글 드라이브 · SSEN출장 개인 여행</div></div><button class="sbtn" id="ptEdit">수정</button></div>`
+    ${VIEW ? `<div class="wide"><div><div class="k">공유</div><div class="v">일정 · 경비는 보기만 · 할 일은 같이 써요</div></div></div>`
+      : t.personal ? `<div class="wide"><div><div class="k">저장</div><div class="v">내 구글 드라이브 · SSEN출장 개인 여행</div></div><button class="sbtn" id="ptEdit">수정</button></div>`
       : `<div><div class="k">출장자</div><div class="v">${esc(withRank(t.traveler) || '-')}</div></div>
     <div><div class="k">검사원</div><div class="v">${esc(t.inspector || '-')}</div></div>`}
 ` + (t.raw.closed ? `<div class="wide closebar"><span>마감됨 · ${esc(t.raw.closed.at ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date(t.raw.closed.at)) : '')} ${esc(t.raw.closed.by || '')}</span><button class="sbtn" id="closeBtn" data-on="">마감 풀기</button></div>`
     : tripState(t) === 'past' ? `<div class="wide closebar due"><span>● 기한이 지났어요. 경비 · 영수증 정리 후 마감</span><button class="sbtn blue" id="closeBtn" data-on="1">마감</button></div>` : '');
   if($('closeBtn')) $('closeBtn').onclick = () => setClosed(t, !!$('closeBtn').dataset.on);
   if($('ptEdit')) $('ptEdit').onclick = () => editPTrip(t);
+  renderShare(t);
   const its = todoItems(t), open = its.filter(x => !x.done), done = its.filter(x => x.done), pend = queue().some(x => x.type === 'todo' && x.tripId === t.id);
   $('todoHead').textContent = `${t.personal ? '여행' : '출장'} 전 해야 할 일 · ${done.length}/${its.length}`;
   const label = x => x.steps && x.steps.length ? `<span class="chain">${x.steps.map((s, i) => `<span class="st ${x.done || i < x.n ? 'ok' : (i === x.n ? 'nx' : '')}" data-k="${esc(x.key)}" data-j="${i}">${esc(s)}</span>`).join('→')}</span>` : esc(x.text);
-  const inT = x => tplHas(x), W2 = 144;
-  const cell = x => `<div class="sw two" data-w="${W2}"><button class="starx" data-k="${esc(x.key)}">${inT(x) ? '★<br>기본 빼기' : '☆<br>기본 추가'}</button><button class="delx" data-k="${esc(x.key)}">🗑<br>삭제</button><div class="cell${x.done ? ' done' : ''}"><input type="checkbox" class="chk" data-k="${esc(x.key)}"${x.done ? ' checked' : ''}><div class="body tdb" data-k="${esc(x.key)}"><div class="t">${label(x)}${inT(x) ? '<span class="tstar">★</span>' : ''}</div></div>${x.tag && !x.done ? `<span class="pill" style="background:var(--secondary-tint);color:var(--secondary)">${esc(x.tag)}</span>` : ''}</div></div>`;
+  const inT = x => !t.personal && tplHas(x), W2 = 144, wOn = whoOn(t);
+  const chip = x => wOn ? `<button class="who ${x.who}" data-k="${esc(x.key)}">${x.who}</button>` : '';
+  const cell = x => VIEW ? `<div class="cell${x.done ? ' done' : ''}"><input type="checkbox" class="chk" data-k="${esc(x.key)}"${x.done ? ' checked' : ''}><div class="body"><div class="t">${label(x)}</div></div>${chip(x)}</div>`
+    : `<div class="sw two" data-w="${W2}"><button class="starx" data-k="${esc(x.key)}">${inT(x) ? '★<br>기본 빼기' : '☆<br>기본 추가'}</button><button class="delx" data-k="${esc(x.key)}">🗑<br>삭제</button><div class="cell${x.done ? ' done' : ''}"><input type="checkbox" class="chk" data-k="${esc(x.key)}"${x.done ? ' checked' : ''}><div class="body tdb" data-k="${esc(x.key)}"><div class="t">${label(x)}${inT(x) ? '<span class="tstar">★</span>' : ''}</div></div>${chip(x)}${x.tag && !x.done ? `<span class="pill" style="background:var(--secondary-tint);color:var(--secondary)">${esc(x.tag)}</span>` : ''}</div></div>`;
   $('tplBan').innerHTML = tplBan === t.id ? `<div class="note" style="display:flex;gap:8px;align-items:center;margin:10px 16px 0">⭐ 내 기본 할 일 ${tplN}개를 넣었어요<a href="#" id="tplUndo" style="margin-left:auto;color:var(--primary)">되돌리기</a></div>` : '';
   if($('tplUndo')) $('tplUndo').onclick = e => { e.preventDefault(); undoTpl(); };
   $('todo').innerHTML = open.map(cell).join('') || `<div class="empty">${its.length ? '모두 완료했어요 👍' : '할 일이 없어요.'}</div>`;
@@ -470,6 +489,12 @@ function renderInfo(){
   $('doneFoot').innerHTML = C.WRITE_TODO ? (pend ? '<span style="color:var(--warning)">● 아직 올리지 못했어요 · 연결되면 저장</span>' : (t.personal ? '<span style="color:var(--success)">● 내 드라이브에 저장</span>' : '<span style="color:var(--success)">● PC(ERP)와 같은 목록</span>')) : '';
   document.querySelectorAll('#todo .chk, #todoDone .chk').forEach(c => c.onchange = () => setTodo(c.dataset.k, c.checked));
   document.querySelectorAll('.chain .st').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); tapStep(b.dataset.k, +b.dataset.j); });
+  document.querySelectorAll('#todo .who, #todoDone .who').forEach(b => b.onclick = e => { e.stopPropagation(); setWho(b.dataset.k); });
+  $('todoWho').hidden = !wOn; $('todoWho').innerHTML = WHO.map(w => `<b class="${w}${w === addWho ? ' on' : ''}" data-w="${w}">${w}</b>`).join('');
+  $('todoWho').querySelectorAll('b').forEach(b => b.onclick = () => { addWho = b.dataset.w; renderInfo(); });
+  $('todoNew').placeholder = VIEW || wOn ? '할 일 추가' : '할 일 추가 (단계는 > 로 구분)';
+  if(VIEW) $('doneFoot').innerHTML = pend ? '<span style="color:var(--warning)">● 아직 올리지 못했어요 · 연결되면 저장</span>' : `<span style="color:var(--success)">● 체크 · 추가는 ${esc(sharedName(t) || '보낸 사람')} 앱에도 바로 보여요</span>`;
+  if(VIEW) return;
   bindSwipe('#todo', null, null); bindSwipe('#todoDone', null, null);
   document.querySelectorAll('#todo .starx, #todoDone .starx').forEach(b => b.onclick = () => toggleTpl(b.dataset.k));
   document.querySelectorAll('#todo .delx, #todoDone .delx').forEach(b => b.onclick = () => delTodo(b.dataset.k));
@@ -560,12 +585,59 @@ function setTodo(key, on){
 function addTodo(){
   const v = $('todoNew').value.trim(); if(!v) return;
   const parts = v.split('>').map(x => x.trim()).filter(Boolean);
-  const item = Object.assign({ id: newId(), group: 'todo' }, parts.length > 1 ? { title: '', steps: parts } : { title: v });
+  const item = Object.assign({ id: newId(), group: 'todo' }, parts.length > 1 && !VIEW ? { title: '', steps: parts } : { title: v });
+  if(whoOn(cur)) item.who = addWho;
   const p = cur.raw.prep = cur.raw.prep || {}; (p.items = p.items || []).push(item);
   if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'add', item });
   $('todoNew').value = ''; renderInfo();
 }
 $('todoAddBtn').onclick = addTodo;
+/* 1.5.4: 할 일 담당 HAN · KIM (공유한 개인 여행) — 칩을 누르면 바뀜 */
+let addWho = VIEW ? 'KIM' : 'HAN';
+const whoOn = t => !!(VIEW || (t && t.personal && (t.raw.share || ((t.raw.prep || {}).items || []).some(x => x.who))));
+function setWho(key){
+  const it = prepOf(cur).items.find(x => x.id === key); if(!it) return;
+  it.who = it.who === 'KIM' ? 'HAN' : 'KIM';
+  if(C.WRITE_TODO) enqueue({ type: 'todo', tripId: cur.id, action: 'who', key, who: it.who });
+  renderInfo();
+}
+const sharedName = t => ((t.raw.share || {}).by || '').trim();
+const sharedBy = t => sharedName(t) ? `${esc(sharedName(t))}님이 공유한 여행` : '공유받은 여행';
+/* 공유 링크: 내 폰 개요 「공유」 칸 — 켜기 · 보내기 · 끄기 (인터넷 필요) */
+const shareLink = t => { const c = token(); return c && t.raw.share && t.raw.share.tok ? `${new URL('./', location.href).href}#view=${encodeURIComponent(c.url + '|' + t.raw.share.tok)}` : ''; };
+function renderShare(t){
+  const box = $('shareBox'); if(!box) return;
+  if(VIEW || !t.personal){ box.innerHTML = ''; return; }
+  const on = !!(t.raw.share && t.raw.share.tok);
+  box.innerHTML = `<div class="ghead">공유</div><div class="group shbox"><div class="cell"><div class="body"><div class="t">🔗 공유 링크 · ${on ? '켜짐' : '꺼짐'}</div><div class="m">${on ? '링크를 받은 사람은 일정 · 경비를 보고, 할 일은 같이 써요' : '켜면 가족에게 링크로 이 여행을 보여 줄 수 있어요 (일정 · 경비는 보기만, 할 일은 같이)'}</div></div></div>
+    <div class="cell">${on ? '<button class="sbtn blue" id="shSend" style="flex:1">카톡 · 메시지로 보내기</button><button class="sbtn" id="shOff" style="margin-left:8px">링크 끄기</button>' : '<button class="sbtn blue" id="shOn" style="flex:1">공유 링크 만들기</button>'}</div></div>
+    <div class="gfoot">${on ? '끄면 보낸 링크가 바로 막혀요. 다시 켜면 새 링크가 만들어져요.' : '링크를 아는 사람은 누구나 볼 수 있어요. 필요 없으면 끄세요.'}</div>`;
+  if($('shOn')) $('shOn').onclick = () => setShare(t, true);
+  if($('shOff')) $('shOff').onclick = () => { if(confirm('공유 링크를 끌까요?\n보낸 링크로는 더 이상 볼 수 없어요.')) setShare(t, false); };
+  if($('shSend')) $('shSend').onclick = () => sendShare(t);
+}
+async function setShare(t, on){
+  if(!(navigator.onLine && token())){ toast('인터넷이 연결되어 있을 때 할 수 있어요'); return; }
+  const b = $(on ? 'shOn' : 'shOff'); if(b){ b.disabled = true; b.textContent = '저장 중…'; }
+  try{
+    const d = await rpc('ptrip', { op: 'share', tripId: t.id, on, by: myName() });
+    if(d.share) t.raw.share = d.share; else delete t.raw.share; if(d.rev) t.raw.rev = d.rev;
+    const c = store.json('han-trips', null); if(c){ const x = c.trips.find(y => y.id === t.id); if(x){ x.raw = t.raw; store.put('han-trips', c); } }
+    renderInfo(); toast(on ? '공유 링크를 만들었어요' : '공유 링크를 껐어요');
+    if(on) sendShare(t);
+  }catch(e){ renderInfo(); toast('저장하지 못했어요: ' + (e.message || e)); }
+}
+async function sendShare(t){
+  const url = shareLink(t); if(!url) return;
+  const text = `✈︎ ${t.code} 일정 · 경비 (할 일은 같이 써요)`;
+  try{ if(navigator.share){ await navigator.share({ title: t.code, text, url }); return; } }catch(e){ if(e && e.name === 'AbortError') return; }
+  try{ await navigator.clipboard.writeText(url); toast('링크를 복사했어요 · 카톡에 붙여 넣으세요'); }catch(e){ prompt('이 링크를 복사하세요', url); }
+}
+/* 받은 사람: 링크가 꺼졌을 때 */
+function viewOff(){
+  store.del('han-trips'); trips = []; cur = null;
+  openSheet('공유가 꺼졌어요', '<div class="gfoot" style="margin-top:0">보낸 사람이 공유 링크를 껐어요. 다시 보려면 새 링크를 받아 주세요.</div>');
+}
 $('todoNew').addEventListener('keydown', e => { if(e.key === 'Enter') addTodo(); });
 
 /* 일정 */
@@ -615,7 +687,7 @@ function renderPlan(keepScroll){
   document.querySelectorAll('.alm').forEach(b => b.onclick = () => openAlarm(b.dataset.k));
   document.querySelectorAll('#days .file[data-fk]').forEach(f => f.onclick = ev => { ev.preventDefault(); openFile(f.dataset.fk, f.dataset.name, f.dataset.mail); });
   document.querySelectorAll('#days .mailx').forEach(f => f.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); openMail(f.dataset.mail); });
-  bindSwipe('#days', i => askDelEvent(+i), i => editEvent(+i));
+  if(!VIEW) bindSwipe('#days', i => askDelEvent(+i), i => editEvent(+i));
   document.querySelectorAll('#days .bigbtn').forEach(b => b.onclick = ev => { ev.stopPropagation(); showBig(cur.raw.events[+b.dataset.i]); });
 }
 
@@ -961,7 +1033,7 @@ function renderCosts(){
 
 /* 경비 삭제: 왼쪽으로 밀기 */
 function closeSwipes(except){ document.querySelectorAll('.sw>.cell').forEach(c => { if(c !== except && c.dataset.o){ c.style.transform = ''; c.dataset.o = ''; } }); }
-function swipeInit(){ bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); bindRc('#costs'); }
+function swipeInit(){ if(VIEW) return; bindSwipe('#costs', null, i => editCost(i)); document.querySelectorAll('#costs .delx').forEach(b => b.onclick = () => askDelCost(b.dataset.at, b.dataset.q)); bindRc('#costs'); }
 function bindSwipe(root, onDel, onTap){
   document.querySelectorAll(root + ' .sw>.cell').forEach(f => { let x0 = null, y0 = 0, dx = 0, lock = ''; const SW = +f.parentNode.dataset.w || 84;
     f.onpointerdown = e => { x0 = e.clientX; y0 = e.clientY; dx = f.dataset.o ? -SW : 0; lock = ''; f.style.transition = 'none'; closeSwipes(f); };
@@ -1228,7 +1300,7 @@ async function fetchAll(){
   if(!token()){ login(); return; }
   if(fetching) return; fetching = true; $('fetchBtn').classList.add('busy');
   const P = cur && cur.personal ? cur : null;   // 1.5.3: 개인 여행 안에서 누르면 ERP 출장 · 경비 · 노트 단계는 건너뜀
-  const steps = P ? ['내 개인 여행 · 경비', '빠진 경유편', '새 예약 메일'] : ['ERP 출장 · 일정', '경비 · 프로젝트 노트 · PDF', '빠진 경유편', '새 예약 메일'];
+  const steps = P ? ['내 개인 여행 · 경비 · PDF', '빠진 경유편', '새 예약 메일'] : ['ERP 출장 · 일정', '경비 · 프로젝트 노트 · PDF', '빠진 경유편', '새 예약 메일'];
   const prog = n => { const i = P ? Math.max(0, n - 1) : n; return openSheet('가져오기', `<div class="group">${steps.map((x, k) => `<div class="cell"><span class="body">${x}</span><span>${k < i ? '✓' : k === i ? '<span class="spin"></span>' : ''}</span></div>`).join('')}</div>`); };
   const cands = []; let mailErr = '';
   try{
@@ -1237,7 +1309,7 @@ async function fetchAll(){
     for(const t of P ? [trips.find(x => x.id === P.id) || P] : activeTrips()){
       try{ const d = await loadDetail(t); saveTripCache(t.id, { note: d.note, meta: d.meta, company: d.note && d.note.company, costs: d.rows });
         if(cur && cur.id === t.id){ note = d.note; meta = d.meta; setCosts(t, d.rows); renderInfo(); if(!t.personal) renderDocs(); buildBillTo(); renderCosts(); } }catch(e){ if(e instanceof NeedLogin) throw e; }
-      if(!t.personal) await downloadFiles(t, true);
+      await downloadFiles(t, true);   // 1.5.4: 개인 여행도 첨부 받기
     }
     gotKeys = new Set(await fkeys());
     prog(2);
@@ -1310,7 +1382,15 @@ function showCands(cands, mailErr){
     cur = keep; closeSheet(); if(cur) renderPlan(true); toast(n ? `일정 ${n}개를 추가했어요` : '추가한 일정이 없어요');
   };
 }
-$('fetchBtn').onclick = fetchAll;
+$('fetchBtn').onclick = () => VIEW ? viewRefresh() : fetchAll();
+async function viewRefresh(){ await sync(true); if(cur) loadTripDetail(cur, false); }
+/* 받은 사람 화면: 일정 · 경비 위 안내 줄 */
+function renderView(){
+  if(!VIEW || !cur) return; const t = cur, at = (store.json('han-trips', null) || {}).at;
+  const a = t.start ? pD(t.start) : null, b = t.end ? pD(t.end) : a, tm = at ? new Date(at) : null;
+  const html = `<b>✈︎ ${esc(t.code)}${a ? ` · ${fD(a)} ~ ${fD(b)}` : ''}</b><br>${esc(sharedName(t) || '보낸 사람')}님이 공유 · 보기만 가능${tm ? ` · ${tm.getMonth() + 1}/${tm.getDate()} ${String(tm.getHours()).padStart(2, '0')}:${String(tm.getMinutes()).padStart(2, '0')} 기준` : ''}`;
+  $('vbarP').innerHTML = html; $('vbarC').innerHTML = html;
+}
 
 /* ---------- 시작 ---------- */
 takeConnectLink();
@@ -1318,7 +1398,11 @@ applyTheme();
 const cached = store.json('han-trips', null);
 trips = cached ? cached.trips : [];
 showList();
-if(token() && !cached) sync(false);
+if(VIEW){   // 1.5.4: 받은 사람 — 목록 없이 그 여행 하나만
+  document.body.classList.add('viewer'); $('fetchBtn').textContent = '↻ 새로고침';
+  if(trips[0]) openTrip(trips[0].id);
+  sync(false).then(() => { if(!cur && trips[0]) openTrip(trips[0].id); renderView(); });
+} else if(token() && !cached) sync(false);
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && token()) { flush(); } });
 
 // 업데이트 확인: 새로고침하면 새 버전을 받음
