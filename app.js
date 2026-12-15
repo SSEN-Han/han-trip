@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -900,6 +900,12 @@ async function refreshCosts(silent){
     meta = d.meta; setCosts(t, d.rows); saveTripCache(t.id, { costs: d.rows, meta }); renderCosts(); }
   catch(e){ if(!silent) toast('경비를 불러오지 못했어요'); }
 }
+/* 외국 돈 줄 아래 원화(대략): 시트 AG(원화 환산) 값. KRW · 값 없음 · 0 은 그대로 */
+function krwAmt(r, amt){
+  if(r.u === 'KRW' || r.k == null || r.k === '') return amt;
+  const n = Number(String(r.k).replace(/[^\d.-]/g, ''));
+  return n && isFinite(n) ? `<span class="amtw">${amt}<span class="krw">약 ${Math.round(n).toLocaleString('ko-KR')} KRW</span></span>` : amt;
+}
 function renderCosts(){
   if(!cur) return;
   $('sheetCard').innerHTML = meta ? `<a class="cell press doc" href="https://docs.google.com/spreadsheets/d/${esc(meta.id)}/edit#gid=${esc(meta.gid)}" target="_blank" rel="noopener">
@@ -910,7 +916,7 @@ function renderCosts(){
   $('costCount').textContent = `${costs.length}건`;
   $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell" data-i="${esc(r.qid ? 'q:' + r.qid : 'r:' + r.at)}"><div class="body"><div class="t">${esc(r.m)}</div>
       <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending || r.editing ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}${r.err ? ' · <span style="color:var(--danger)">저장 실패</span>' : ''}</div>${r.pending ? '' : rcCardOf(r)}</div>
-      <span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span></div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
+      ${krwAmt(r, `<span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span>`)}</div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
   swipeInit();
   const num = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n; };
   const sum = {}; let krw = 0;

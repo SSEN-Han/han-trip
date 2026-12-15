@@ -133,6 +133,8 @@ textarea::placeholder,.cell input::placeholder{color:var(--ink-faint)}
 .client{color:var(--danger)}
 .amt{font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
 .cur{font-size:12px;font-weight:700;color:var(--ink-sub);margin-left:4px}
+.amtw{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.krw{font-size:12px;font-weight:400;color:var(--ink-faint);font-variant-numeric:tabular-nums;white-space:nowrap}
 .miss{color:var(--warning)!important}
 .tot{display:flex;flex-wrap:wrap;gap:6px;margin:8px 16px 0}
 
