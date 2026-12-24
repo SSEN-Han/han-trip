@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.4';
+const APP_VERSION = '1.5.5';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -945,7 +945,7 @@ function fillFromSms(){
   const r = parseSms(raw);
   $('f-a').value = cur && cur.personal ? '개인' : 'SSEN'; $('f-a2').style.display = 'none'; paintBill(); $('f-i').value = '-';
   $('f-e').value = r.date || ''; $('f-m').value = r.shop || ''; rememberCur(r.cur); fillCurSel($('f-u'), r.cur || 'KRW');
-  $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : '';
+  $('f-x').value = r.amt != null ? inAmt(r.cancel ? -Math.abs(r.amt) : r.amt, $('f-u').value) : ''; negAmt($('f-x'));
   $('f-ab').value = r.card ? `${r.payer || C.PAYER_PREFIX}(${r.card})` : r.personal ? (cur && cur.personal ? pCardLabel(r) : '개인') : '';
   smsCardKey = cur && cur.personal && r.personal && r.mask ? r.mask + '|' + (r.sur || '') : '';
   ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).classList.toggle('miss', !$(id).value));
@@ -956,10 +956,18 @@ function fillFromSms(){
   $('addMsg').innerHTML = '';
 }
 let fillT; $('sms').addEventListener('input', () => { clearTimeout(fillT); fillT = setTimeout(fillFromSms, 250); });
-function clearSms(){ smsCardKey = ''; $('sms').value = ''; $('smsMsg').innerHTML = ''; $('addMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => { $(id).value = ''; $(id).classList.remove('miss'); }); $('f-u').value = 'KRW'; $('f-i').value = '-'; }
+function clearSms(){ smsCardKey = ''; $('sms').value = ''; $('smsMsg').innerHTML = ''; $('addMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => { $(id).value = ''; $(id).classList.remove('miss'); }); negAmt($('f-x')); $('f-u').value = 'KRW'; $('f-i').value = '-'; }
 $('clearBtn').onclick = clearSms;
 $('rcptNo').onclick = () => { const nums = costs.map(r => parseInt(r.i, 10)).filter(n => !isNaN(n)); $('f-i').value = String((nums.length ? Math.max(...nums) : 0) + 1); };
 $('rcptDash').onclick = () => { $('f-i').value = '-'; };
+/* 1.5.5: ± 버튼 — 아이폰 숫자 자판에 「−」 키가 없어 환불 · 취소 금액을 손으로 넣을 수 있게. 빈 칸에 누르면 「-」 먼저 */
+const negAmt = el => el.classList.toggle('neg', /^\s*[-−]/.test(el.value));
+function bindPm(btn, el){
+  btn.onpointerdown = e => e.preventDefault();   // 자판이 닫히지 않게
+  btn.onclick = () => { const v = el.value.trim(); el.value = /^[-−]/.test(v) ? v.slice(1) : '-' + v; negAmt(el); el.focus(); };
+  el.addEventListener('input', () => negAmt(el)); el.addEventListener('blur', () => { if(/^\s*[-−]\s*$/.test(el.value)) el.value = ''; negAmt(el); }); negAmt(el);
+}
+bindPm($('f-pm'), $('f-x'));
 const reAmt = () => { const v = parseFloat(String($('f-x').value).replace(/,/g,'')); if(!isNaN(v)) $('f-x').value = inAmt(v, $('f-u').value); };
 $('f-x').addEventListener('blur', reAmt); $('f-u').addEventListener('change', () => { pickCur($('f-u')); reAmt(); });
 function addExpense(force){
@@ -982,7 +990,7 @@ function addExpense(force){
   costs.push(Object.assign({ at: '…', pending: true, qid }, row));
   enqueue({ qid, type: 'expense', tripId: cur.id, meta, row, raw });
   $('addMsg').innerHTML = `<div class="note ok">${navigator.onLine && token() ? (meta.personal ? '개인 경비에' : '경비 내역서에') + ' 기록하는 중…' : '인터넷이 연결되면 ' + (meta.personal ? '개인 경비에' : '경비 내역서에') + ' 기록할게요.'}</div>`;
-  $('sms').value = ''; $('smsMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).value = ''); $('f-i').value = '-'; buildBillTo();
+  $('sms').value = ''; $('smsMsg').innerHTML = ''; ['f-e','f-m','f-x','f-ab'].forEach(id => $(id).value = ''); negAmt($('f-x')); $('f-i').value = '-'; buildBillTo();
   renderCosts();
   setTimeout(() => { $('sms').scrollIntoView({ behavior: 'smooth', block: 'center' }); try{ $('sms').focus({ preventScroll: true }); }catch(e){} }, 900);
 }
@@ -1020,7 +1028,7 @@ function renderCosts(){
   $('costCount').textContent = `${costs.length}건`;
   $('costs').innerHTML = list.length ? list.map(r => `<div class="sw"><button class="delx" data-at="${esc(r.at)}" data-q="${esc(r.qid || '')}">삭제</button><div class="cell" data-i="${esc(r.qid ? 'q:' + r.qid : 'r:' + r.at)}"><div class="body"><div class="t">${esc(r.m)}</div>
       <div class="m"><span class="${r.a === 'SSEN' ? 'ssen' : r.a === '개인' ? '' : 'client'}">${esc(r.a)}</span> · ${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')} · ${esc(r.ab)}${r.pending || r.editing ? ' · <span style="color:var(--warning)">올리는 중</span>' : ''}${r.err ? ' · <span style="color:var(--danger)">저장 실패</span>' : ''}</div>${r.pending ? '' : rcCardOf(r)}</div>
-      ${krwAmt(r, `<span class="amt">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span>`)}</div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
+      ${krwAmt(r, `<span class="amt${/^\s*-/.test(String(r.x)) ? ' neg' : ''}">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span>`)}</div></div>`).join('') : '<div class="empty">아직 기록된 경비가 없어요.</div>';
   swipeInit();
   const num = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : n; };
   const sum = {}; let krw = 0;
@@ -1132,12 +1140,12 @@ function editCost(id){
     <div class="cell"><span class="body">영수증</span><input id="ce-i" value="${esc(r.i || '-')}"></div>
     <div class="cell"><span class="body">내역</span><input id="ce-m" value="${esc(r.m)}"></div>
     <div class="cell"><span class="body">단위</span><select id="ce-u">${opt(units, r.u)}<option value="__new">＋ 직접 입력</option></select></div>
-    <div class="cell"><span class="body">금액</span><input id="ce-x" inputmode="decimal" value="${esc(String(r.x).replace(/,/g, ''))}"></div>
+    <div class="cell"><span class="body">금액</span><button class="sbtn pm" type="button" id="ce-pm" aria-label="플러스 마이너스 바꾸기">±</button><input id="ce-x" inputmode="decimal" value="${esc(String(r.x).replace(/,/g, ''))}"></div>
     <div class="cell"><span class="body">결제</span><input id="ce-ab" value="${esc(r.ab)}"></div></div>
     ${r.pending || (meta && meta.personal) ? '' : `<div class="ghead">영수증 파일</div><div class="rcbox">${rcCardOf(r) || '<div class="gfoot" style="margin:0">영수증 칸에 번호를 넣고 저장하면 파일을 붙일 수 있어요.</div>'}${fileOf(r) ? `<div class="rcbtns"><button class="sbtn" data-rc-open="${esc(r.at)}">열기</button><button class="sbtn" data-rc-pick="${esc(r.at)}">바꾸기</button><button class="sbtn red" id="rcDel">떼기</button></div>` : ''}</div><div class="gfoot" id="rcMsg">드라이브 「${esc(meta ? meta.title : '경비 파일')} 영수증」 폴더에 #번호_내역_통화금액 이름으로 저장하고 영수증 칸에 링크를 걸어요. PC와 같은 폴더예요.</div>`}
     <div class="gfoot">${r.pending ? '아직 시트에 올라가지 않은 경비예요. 올라갈 내용을 고쳐요.' : meta && meta.personal ? '개인 경비 탭의 이 줄을 다시 저장해요.' : `경비 내역서 ${esc(r.at)}행의 7칸만 다시 저장해요. 수식 칸과 문자 원문 메모는 그대로예요.`}</div>
     <button class="pbtn" id="ceSave">저장</button>`);
-  bindRc('#sheetBody');
+  bindRc('#sheetBody'); bindPm($('ce-pm'), $('ce-x'));
   if($('rcDel')) $('rcDel').onclick = () => { const b = $('rcDel'); if(!b.dataset.sure){ b.dataset.sure = '1'; b.textContent = '정말 떼기'; $('rcMsg').innerHTML = '<span style="color:var(--danger)">영수증 칸 링크를 지우고 파일은 드라이브 휴지통으로 보내요. 영수증 번호는 그대로예요.</span>'; return; } detachRc(r); };
   const a = $('ce-a'); a.onchange = () => { $('ce-a2w').style.display = a.value === '__new' ? '' : 'none'; a.className = a.value === 'SSEN' ? 'ssen' : 'client'; };
   $('ce-u').dataset.prev = r.u || 'KRW'; $('ce-u').onchange = () => pickCur($('ce-u'));

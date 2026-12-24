@@ -274,3 +274,6 @@ body.listmode .verline{position:fixed;left:0;right:0;bottom:0;z-index:25;margin:
 .vbar b{color:var(--ink)}
 body.viewer .vbar{display:block}
 body.viewer #setBtn,body.viewer #navLeft,body.viewer .addrow,body.viewer #dlBox,body.viewer #t-plan>.gfoot,body.viewer .alm,body.viewer .alm-when,body.viewer #tabbar [data-t=docs],body.viewer #t-cost>*:not(.vk),body.viewer #costSort{display:none!important}
+
+/* 1.5.5: 마이너스 금액 */
+.sbtn.pm{flex:none;font-size:17px;min-width:44px}.amt.neg,input.neg{color:var(--danger)}
