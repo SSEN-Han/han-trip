@@ -277,3 +277,10 @@ body.viewer #setBtn,body.viewer #navLeft,body.viewer .addrow,body.viewer #dlBox,
 
 /* 1.5.5: 마이너스 금액 */
 .sbtn.pm{flex:none;font-size:17px;min-width:44px}.amt.neg,input.neg{color:var(--danger)}
+
+/* 1.5.6: 경비 순서 바꾸기 */
+.gbtns,#roBtns{display:flex;gap:16px;align-items:center}
+.ghead.ro{position:sticky;top:calc(44px + env(safe-area-inset-top));z-index:15;margin:16px 0 0;padding:10px 32px;background:var(--bg)}.ghead.ro button{font-size:15px;padding:4px 0}.ghead.ro button:disabled{opacity:.45}#roDone{font-weight:700}
+#costs{position:relative}.ror{position:relative;background:var(--surface);transition:transform .15s}.ror+.ror{border-top:.5px solid var(--line)}.ror.drag{z-index:3;transition:none;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.grip{flex:none;font-style:normal;font-size:20px;color:var(--ink-sub);width:44px;height:44px;margin:-6px -12px -6px -4px;display:flex;align-items:center;justify-content:center;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+body.viewer #costOrder{display:none!important}

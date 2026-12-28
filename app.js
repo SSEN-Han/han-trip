@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.5';
+const APP_VERSION = '1.5.6';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -412,7 +412,7 @@ function openTrip(id){
   cur = trips.find(t => t.id === id); if(!cur) return;
   const c = tripCache(id); note = c.note || null; meta = c.meta || null; costs = c.costs || [];
   document.body.classList.remove('listmode'); $('v-list').classList.remove('on'); $('v-trip').classList.add('on'); $('navLeft').style.display = '';
-  closedDays.clear(); clearSms(); dlState = null;
+  closedDays.clear(); clearSms(); dlState = null; RO = null;
   document.body.classList.toggle('personal', !!cur.personal); renderPTripBar();
   document.querySelector('#tabbar [data-t=docs]').classList.toggle('lock', !!cur.personal);
   fkeys().then(k => { gotKeys = new Set(k); renderPlan(true); });
@@ -971,6 +971,7 @@ bindPm($('f-pm'), $('f-x'));
 const reAmt = () => { const v = parseFloat(String($('f-x').value).replace(/,/g,'')); if(!isNaN(v)) $('f-x').value = inAmt(v, $('f-u').value); };
 $('f-x').addEventListener('blur', reAmt); $('f-u').addEventListener('change', () => { pickCur($('f-u')); reAmt(); });
 function addExpense(force){
+  if(RO){ toast('순서 바꾸기를 먼저 끝내 주세요'); return; }
   if(!meta && cur.personal) meta = { personal: true, id: '', title: 'SSEN출장 개인 여행', tab: '경비', gid: 0, units: null, files: {} };   // 아직 못 읽었어도 기록 가능
   if(!meta){ $('addMsg').innerHTML = '<div class="note err">이 출장에 경비 내역서가 연결되어 있지 않아요. ERP에서 경비 시트를 등록해 주세요.</div>'; return; }
   const amt = parseFloat(String($('f-x').value).replace(/,/g, ''));
@@ -998,6 +999,7 @@ $('addBtn').onclick = () => addExpense(false);
 let costNewest = store.get('han-cost-sort') !== 'old';
 $('costSort').onclick = () => { costNewest = !costNewest; store.set('han-cost-sort', costNewest ? 'new' : 'old'); renderCosts(); };
 function setCosts(t, rows){
+  if(RO && !RO.saving && JSON.stringify(RO.base) !== JSON.stringify(rows.map(roKey))){ RO = null; toast('경비가 바뀌어 순서 바꾸기를 취소했어요'); }
   const q = queue().filter(x => x.tripId === t.id), gone = new Set(q.filter(x => x.type === 'delExpense').map(x => x.at));
   const pend = q.filter(x => x.type === 'expense').map(x => Object.assign({ at: '…', pending: true, qid: x.qid }, x.row));
   const edits = q.filter(x => x.type === 'editExpense');
@@ -1023,6 +1025,9 @@ function renderCosts(){
     : meta ? `<a class="cell press doc" href="https://docs.google.com/spreadsheets/d/${esc(meta.id)}/edit#gid=${esc(meta.gid)}" target="_blank" rel="noopener">
     <span class="ic s">XLS</span><div class="body"><div class="t">경비 내역서</div><div class="m">${esc(meta.tab)} · ${costs.length}건</div><div class="code">${esc(meta.title)}</div></div><span class="chev">›</span></a>`
     : `<div class="empty">${cur.docs.expense ? '불러오는 중…' : 'ERP에 경비 시트가 연결되어 있지 않아요.'}</div>`;
+  $('costOrder').style.display = costs.length > 1 && !RO ? '' : 'none'; $('costSort').style.display = RO ? 'none' : '';
+  $('costHead').classList.toggle('ro', !!RO); $('roBtns').style.display = RO ? '' : 'none';
+  if(RO){ renderOrder(); return; }
   const list = costs.slice(); if(costNewest) list.reverse();
   $('costSort').textContent = costNewest ? '최신순 ↓' : '오래된순 ↑';
   $('costCount').textContent = `${costs.length}건`;
@@ -1037,6 +1042,81 @@ function renderCosts(){
   $('sumBox').innerHTML = costs.length ? `<div class="cell" style="display:block"><div class="sumrow">${cur.personal ? '<span class="t">통화별 합계</span>' : `<span class="t">원화 환산 <span class="hint">대략</span></span><span class="amt">₩${Math.round(krw).toLocaleString('ko-KR')}</span>`}</div>
     <div class="m curs">${curList.map(c => `<span>${esc(c)} ${fmtAmt(sum[c], c)}</span>`).join('')}</div>${(() => { const U = meta && meta.units, miss = U && U.length ? curList.filter(c => !U.includes(c)) : [];
       return miss.length ? `<div class="uwarn">${esc(miss.join(' · '))} 은(는) 시트 「사용 합계」 표에 단위 줄이 없어 합계에 빠져요. 시트에서 단위 줄을 추가해 주세요.</div>` : ''; })()}</div>` : '<div class="empty">아직 기록된 경비가 없어요.</div>';
+}
+
+/* ---------- 1.5.6: 경비 순서 바꾸기 ----------
+   RO.list = 화면에 보이는 순서. 「완료」 때 최신순이면 뒤집어 시트 순서로 보냄. 저장은 중계가 한 번에(백업 → 옮기기 → 검사). 대기열을 쓰지 않고 바로 저장 */
+let RO = null;
+const roKey = r => [r.at, r.e, r.i, r.m, r.u, r.x, r.ab].map(v => String(v ?? ''));
+const roBusy = () => queue().some(x => cur && x.tripId === cur.id && ['expense', 'editExpense', 'delExpense'].includes(x.type));
+const roOnline = () => navigator.onLine && token();
+$('costOrder').onclick = () => {
+  if(!cur || VIEW) return;
+  if(!roOnline()){ toast('인터넷이 연결되어 있을 때 바꿀 수 있어요'); return; }
+  if(roBusy() || costs.some(r => r.pending || r.editing)){ toast('경비 전송이 끝난 뒤에 바꿀 수 있어요'); return; }
+  const list = costs.slice(); if(costNewest) list.reverse();
+  RO = { list, base: costs.map(roKey), start: list.map(r => r.at).join('|') }; renderCosts();
+};
+$('roCancel').onclick = () => { if(RO && RO.saving) return; RO = null; renderCosts(); };
+$('roDate').onclick = () => {
+  if(!RO || RO.saving) return;
+  const day = r => { const m = String(r.e || '').match(/^(\d{4})\D+(\d{1,2})\D+(\d{1,2})/); return m ? m[1] + m[2].padStart(2, '0') + m[3].padStart(2, '0') : '99999999'; };   // 날짜 없는 줄은 맨 뒤
+  const L = RO.list.slice(); if(costNewest) L.reverse();
+  L.sort((a, b) => day(a).localeCompare(day(b)));   // 같은 날짜는 지금 순서 그대로
+  if(costNewest) L.reverse(); RO.list = L; renderOrder(); toast('날짜순으로 놓았어요 · 완료를 누르면 저장');
+};
+/* 중계 firstUnitBad_ 와 같은 규칙: 시트의 회계 환산이 맨 위 경비를 KRW 로 봄 (시트 순서 기준, 전체 · 청구처별 · 개인 결제) */
+function roFirstBad(old, L){
+  const S = v => String(v ?? '').trim(), hit = f => { const p = old.find(f), q = L.find(f); return p && S(p.u) === 'KRW' && S(q.u) !== 'KRW'; };
+  if(hit(r => S(r.u))) return '전체';
+  for(const a of new Set(old.map(r => S(r.a)).filter(Boolean))) if(hit(r => S(r.a) === a && S(r.u))) return a + ' 청구분';
+  return hit(r => S(r.ab).includes('개인') && S(r.u)) ? '개인 결제분' : '';
+}
+$('roDone').onclick = async () => {
+  if(!RO || RO.saving) return;
+  if(RO.list.map(r => r.at).join('|') === RO.start){ RO = null; renderCosts(); return; }
+  if(!roOnline()){ toast('인터넷이 연결되어 있을 때 저장할 수 있어요'); return; }
+  if(roBusy()){ toast('경비 전송이 끝난 뒤에 저장할 수 있어요'); return; }
+  const t = cur, me = RO, L = RO.list.slice(); if(costNewest) L.reverse();
+  const fb = t.personal ? '' : roFirstBad(costs, L); if(fb){ toast(`${fb}의 맨 위는 KRW 경비여야 해요 (시트 환율 계산 때문)`); return; }
+  RO.saving = true; renderCosts();
+  let msg = '순서를 저장했어요';
+  try{
+    if(t.personal) await rpc('pexp', { op: 'order', tripId: t.id, eids: L.map(r => r.at) });
+    else await rpc('reorder', { id: meta.id, tab: meta.tab, order: L.map(r => ({ at: r.at, e: r.e, i: r.i, m: r.m, u: r.u, x: r.x, ab: r.ab })) });
+  }catch(e){ msg = e instanceof NeedLogin ? '' : e.message === 'NO_ACTION' ? '중계를 새 버전으로 바꾼 뒤 쓸 수 있어요' : e.status >= 400 && e.status < 500 ? e.message : '저장됐는지 확인하지 못했어요. 새로 불러온 순서를 봐 주세요'; }
+  if(RO === me) RO = null;
+  if(cur === t){ renderCosts(); await refreshCosts(); }
+  if(msg) toast(msg);
+};
+function renderOrder(){
+  const S = RO.saving; ['roDate', 'roCancel', 'roDone'].forEach(k => $(k).disabled = !!S); $('roDone').textContent = S ? '저장 중…' : '완료';
+  $('costs').innerHTML = RO.list.map((r, i) => `<div class="ror" data-n="${i}"><div class="cell"><div class="body"><div class="t">${esc(r.m)}</div>
+      <div class="m">${r.e && /^\d{4}-\d{2}-\d{2}/.test(r.e) ? fD(pD(r.e)) : esc(r.e || '날짜 없음')}${numbered(r) ? ' · 영수증 #' + esc(String(r.i).replace(/^#/, '')) : ''}</div></div>
+      <span class="amt${/^\s*-/.test(String(r.x)) ? ' neg' : ''}">${fmtAmt(r.x, r.u)}<span class="cur">${esc(r.u)}</span></span><i class="grip" aria-label="끌어서 옮기기">☰</i></div></div>`).join('');
+  if(!S) document.querySelectorAll('#costs .grip').forEach(bindGrip);
+}
+/* ☰ 끌기: 끄는 동안 나머지 줄은 자리만 비켜 주고, 놓을 때 목록을 다시 그림 */
+function bindGrip(g){
+  g.onpointerdown = e => {
+    if(!RO || RO.saving || (e.button || 0) > 0) return; e.preventDefault();
+    const row = g.closest('.ror'), rows = [...document.querySelectorAll('#costs .ror')], n = rows.indexOf(row), H = row.offsetHeight, me = RO;
+    const mid = rows.map(x => x.offsetTop + x.offsetHeight / 2), y0 = e.clientY + window.scrollY; let y = e.clientY, to = n, raf = 0;
+    try{ g.setPointerCapture(e.pointerId); }catch(x){} row.classList.add('drag');
+    const place = () => {
+      const top = rows[0].offsetTop, end = rows[rows.length - 1].offsetTop + rows[rows.length - 1].offsetHeight;
+      const d = Math.max(top - row.offsetTop, Math.min(end - H - row.offsetTop, y + window.scrollY - y0)), up = row.offsetTop + d, dn = up + H;
+      row.style.transform = `translateY(${d}px)`; to = n;
+      for(let i = n - 1; i >= 0; i--) if(up < mid[i]) to = i;
+      for(let i = n + 1; i < rows.length; i++) if(dn > mid[i]) to = i;
+      rows.forEach((x, i) => { if(x !== row) x.style.transform = i >= to && i < n ? `translateY(${H}px)` : i <= to && i > n ? `translateY(${-H}px)` : ''; });
+    };
+    const tick = () => { const hi = 130, lo = window.innerHeight - 110, v = y < hi ? -Math.min(12, (hi - y) / 5) : y > lo ? Math.min(12, (y - lo) / 5) : 0; if(v){ window.scrollBy(0, v); place(); } raf = requestAnimationFrame(tick); };
+    g.onpointermove = ev => { y = ev.clientY; place(); };
+    const stop = ok => { cancelAnimationFrame(raf); g.onpointermove = g.onpointerup = g.onpointercancel = null; if(RO !== me) return;
+      if(ok && to !== n){ const L = RO.list.slice(), [r] = L.splice(n, 1); L.splice(to, 0, r); RO.list = L; } renderOrder(); };
+    g.onpointerup = () => stop(true); g.onpointercancel = () => stop(false); raf = requestAnimationFrame(tick);
+  };
 }
 
 /* 경비 삭제: 왼쪽으로 밀기 */
