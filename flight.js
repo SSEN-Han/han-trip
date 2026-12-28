@@ -157,6 +157,42 @@
       Object.assign({ date: H.outDate, time: H.outTime || '11:00', title: '호텔 체크아웃', hint: H.outTime ? `체크아웃 ${H.outTime}까지` : '', detail: [H.name, H.addr].filter(Boolean).join(' · ') }, base, { attachments: [] })
     ];
   }
+  // 트립닷컴 「VIP 라운지 예약 완료」 메일(중계가 줄 글자로 바꿔 준 것, QR 은 "[QR]내용" 줄) → 라운지 이용권
+  function parseLounge(text, subject){
+    if(!/라운지 예약 완료/.test(subject || '')) return null;
+    const L = String(text || '').replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '').replace(/\u00a0/g, ' ').split(/\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const at = lab => L.indexOf(lab), val = lab => { const i = at(lab); return i < 0 ? '' : L[i + 1] || ''; };
+    const h = at('운영시간'), p = at('위치정보'), q = at('라운지 이용 QR코드'); if(h < 1 || q < 0) return null;
+    const guests = [];
+    L.forEach((l, i) => { if(!l.startsWith('[QR]')) return;
+      const c = (L[i - 1] || '').match(/^코드\s*:?\s*(\S+)/); guests.push({ name: (c ? L[i - 2] : L[i - 1]) || '', code: c ? c[1] : '', qr: l.slice(4) }); });
+    if(!guests.length) return null;
+    const v = L.join(' ').match(/(\d{4})년 (\d{1,2})월 (\d{1,2})일부터 (\d{4})년 (\d{1,2})월 (\d{1,2})일까지 유효/), d = (y, m, x) => `${y}-${String(m).padStart(2, '0')}-${String(x).padStart(2, '0')}`;
+    const where = p >= 0 ? L[p + 1] || '' : '';
+    return { name: L[h - 1], hours: val('운영시간'), max: parseInt(val('최대 이용 시간'), 10) || 3, place: val('위치'), airport: where, code: code(where),
+      way: p >= 0 ? L.slice(p + 2, q).join(' ') : '', from: v ? d(v[1], v[2], v[3]) : '', to: v ? d(v[4], v[5], v[6]) : '',
+      conf: (L.join(' ').match(/예약번호\s*(\d{8,})/) || [])[1] || '', guests };
+  }
+  // 라운지와 같은 공항에서, 유효 기간 안에 떠나는 비행기 (같은 예약번호 먼저, 그다음 빠른 날짜)
+  function loungeFlight(L, events){
+    const A = (events || []).filter(e => { const m = String(e.title).match(/^(?:출국|출발|귀국)\s*·[^·]*·\s*([A-Z]{3})\s*(?:→|->)/);
+      return m && L.code && m[1] === L.code && /^\d{2}:\d{2}$/.test(e.time || '') && (!L.from || e.date >= L.from) && (!L.to || e.date <= L.to); });
+    A.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    return (L.conf && A.find(e => String(e.booking || '').includes(L.conf))) || A[0] || null;
+  }
+  // 라운지 일정: 비행기 시각에서 최대 이용 시간(3시간)을 뺀 때. 문 열기 전이면 문 여는 시각부터
+  function loungeEvent(L, f, opt){
+    opt = opt || {}; const pad = n => String(n).padStart(2, '0'), min = s => +s.slice(0, 2) * 60 + +s.slice(3, 5);
+    let s = min(f.time) - L.max * 60, date = f.date, hint = `비행기 ${L.max}시간 전부터`;
+    const o = String(L.hours).match(/^(\d{2}:\d{2})\s*[-~]\s*(\d{2}:\d{2})/);
+    if(o && min(o[1]) < min(o[2]) && s < min(o[1]) && min(o[1]) < min(f.time)){ s = min(o[1]); hint = `${o[1]} 문 여는 때부터`; }
+    if(s < 0){ s += 1440; const x = new Date(date + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - 1); date = x.toISOString().slice(0, 10); }
+    const { conf, code: air, ...keep } = L;
+    return { date, time: `${pad(Math.floor(s / 60))}:${pad(s % 60)}`, title: L.name, hint, detail: [L.airport, L.place, L.way].filter(Boolean).join(' · '),
+      kind: 'lounge', booking: conf ? `lounge:${conf}` : '', mailUrl: opt.mailUrl || '', attachments: [], lounge: Object.assign(keep, { flight: f.flight || (String(f.title).split('·')[1] || '').trim(), dep: f.time }) };
+  }
+  // 같은 라운지를 메일 여러 통으로 받았을 때 사람(코드)만 합침
+  function mergeLounge(a, b){ return Object.assign({}, a, { guests: a.guests.concat(b.guests.filter(g => !a.guests.some(x => x.qr === g.qr))) }); }
   // 구간 → ERP 일정(출발·도착 한 쌍)
   function legEvents(parsed, opt){
     opt = opt || {}; const out = [], L = parsed.legs;
@@ -244,6 +280,6 @@
     });
     return inTrip(out);
   }
-  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, parseCar, carEvents, legEvents, layovers, parsePaste, airportCode: code };
+  const api = { parseFlights, parseMailBody, parseHotel, hotelEvents, parseCar, carEvents, legEvents, layovers, parsePaste, parseLounge, loungeFlight, loungeEvent, mergeLounge, airportCode: code };
   if(typeof module !== 'undefined' && module.exports) module.exports = api; else root.HanFlight = api;
 })(typeof window !== 'undefined' ? window : globalThis);

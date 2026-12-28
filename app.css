@@ -284,3 +284,17 @@ body.viewer #setBtn,body.viewer #navLeft,body.viewer .addrow,body.viewer #dlBox,
 #costs{position:relative}.ror{position:relative;background:var(--surface);transition:transform .15s}.ror+.ror{border-top:.5px solid var(--line)}.ror.drag{z-index:3;transition:none;box-shadow:0 4px 16px rgba(0,0,0,.18)}
 .grip{flex:none;font-style:normal;font-size:20px;color:var(--ink-sub);width:44px;height:44px;margin:-6px -12px -6px -4px;display:flex;align-items:center;justify-content:center;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 body.viewer #costOrder{display:none!important}
+
+/* 1.5.7 라운지 이용권 (월렛 카드) */
+.lgc{display:flex;flex-direction:column;gap:5px;width:100%;text-align:left;border:0;border-radius:14px;padding:14px 15px 12px;font:inherit;color:#fff;background:linear-gradient(135deg,#12284a 0%,#1f4a7c 62%,#2c6796 100%);box-shadow:0 3px 10px rgba(10,30,60,.25)}
+.lgc:active{opacity:.85}.lgt{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#e6c98a;font-weight:600}.lgc b{font-size:20px;line-height:1.25}
+.lgs{font-size:14px}.lgw{font-size:13px;line-height:1.4;color:#c9d8ea;word-break:keep-all}
+.lgb{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;margin-top:5px;padding-top:9px;border-top:1px solid rgba(255,255,255,.2)}
+.lgq{flex:none;background:#fff;color:#12284a;font-weight:700;border-radius:999px;padding:5px 12px}
+.lgv{position:fixed;inset:0;z-index:100;background:#0b1420;overflow:auto;-webkit-overflow-scrolling:touch;padding:calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 16px)}
+.lgp{max-width:440px;margin:0 auto;border-radius:18px;overflow:hidden;background:#fff;color:#14202e}
+.lgh{display:flex;flex-direction:column;gap:3px;padding:16px 18px;color:#fff;font-size:14px;background:linear-gradient(135deg,#12284a,#2c6796)}.lgh span:first-child{font-size:12px;font-weight:600;color:#e6c98a}.lgh b{font-size:23px}
+.lgn{display:flex;gap:6px;padding:12px 14px 0}.lgn button{flex:1 1 auto;min-height:44px;border:0;border-radius:10px;padding:6px 5px;font:inherit;font-size:12px;font-weight:600;line-height:1.25;color:#42546a;background:#e9eef4}.lgn .on{background:#12284a;color:#fff}
+.lgx{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 18px 14px}.lgx svg{width:min(72vw,280px);height:auto}.lgx b{font-size:19px}.lgx span{font-size:15px;color:#42546a;font-variant-numeric:tabular-nums}
+.lgi{border-top:1px dashed #c3ceda;padding:10px 18px 14px;font-size:15px}.lgr{display:flex;gap:12px;padding:5px 0}.lgr span{flex:0 0 66px;color:#5d6e82}.lgr b{font-weight:600;line-height:1.4;word-break:keep-all}.lgi p{margin:8px 0 0;font-size:13px;color:#5d6e82}
+.lgz{display:block;position:sticky;bottom:0;box-shadow:0 4px 14px rgba(0,0,0,.35);width:100%;max-width:440px;margin:12px auto 0;border:0;border-radius:12px;padding:14px;font:inherit;font-size:17px;font-weight:600;color:#fff;background:#0a84ff}
