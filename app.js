@@ -1,7 +1,7 @@
 /* 출장 (HAN 앱) — 구글 시트 · Gmail 직접 연결 PWA */
 'use strict';
 {
-const APP_VERSION = '1.5.8';
+const APP_VERSION = '1.5.9';
 const DEMO = !!window.HAN_DEMO;   // 시안용: 서버 없이 예시 데이터
 const C = window.HAN_CONFIG;
 
@@ -1413,6 +1413,7 @@ function hasEvent(t, e){
   return (t.raw.events || []).some(x => x.date === e.date && ((((x.time || '') === e.time) && same(x)) || (e.flight && String(x.title).includes(e.flight)) || (stayKind && x.title === e.title && same(x))));
 }
 let fetching = false;
+if(store.get('han-scanver') !== '1.5.9'){ store.del('han-mailscan'); store.set('han-scanver', '1.5.9'); }   // 1.5.9: 못 읽고 지나간 호텔 메일을 다시 읽도록 한 번만 최근 30일부터
 async function fetchAll(){
   if(!token()){ login(); return; }
   if(fetching) return; fetching = true; $('fetchBtn').classList.add('busy');

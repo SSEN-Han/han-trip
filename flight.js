@@ -120,9 +120,11 @@
       if(!H.name) H.name = (subj.match(/^(?:(?:FW|FWD|RE|전달)\s*:\s*)*(.+?)\s*예약 확정번호가 제공/i) || [])[1] || (raw.match(/님,\s*(.+?)에서 제공한 숙소 확정번호/) || [])[1] || (raw.match(/(?:^|\n)[\s|]*(.+?)\s*숙박\s*\(체크인:/) || [])[1] || '';
       if(!H.name){ const t = idx(/^전화 문의/); if(t >= 2) H.name = L[t - 2]; }
       H.tel = ((raw.match(/전화 문의\s*([+\d][\d\s-]{6,})/) || [])[1] || '').trim();
-      const a = idx(/^주소$/); if(a >= 0) H.addr = L[a + 1] || '';
-      H.conf = ((raw.match(/예약 번호\s*(\d{10,})/) || [])[1] || '');
-      const at = (lab, k) => { const i = L.findIndex((l, n) => l === lab && /\d{4}\s*년/.test(L[n + 1] || '')); if(i < 0) return; const d = L[i + 1].match(/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(\d{1,2}:\d{2})?/); if(d){ H[k + 'Date'] = ymd(d[1], d[2], d[3]); H[k + 'Time'] = d[4] ? d[4].padStart(5, '0') : ''; } };
+      const a = idx(/^주소$/), a1 = L.find(l => /^주소[\s|*:]+\S/.test(l)); if(a >= 0) H.addr = L[a + 1] || ''; else if(a1) H.addr = a1.replace(/^주소[\s|*:]+/, '');
+      H.conf = ((raw.match(/예약 번호[\s|*]*(\d{10,})/) || [])[1] || '');
+      // 1.5.9: 새 양식은 「체크인」과 날짜가 같은 줄 — 같은 줄 · 다음 줄 모두 읽고, 표에서 못 찾으면 맨 위 「숙박(체크인: …; 체크아웃: …)」 문장에서 날짜만
+      const all = L.join('\n'), dt = '(\\d{4})\\s*년\\s*(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일';
+      const at = (lab, k) => { const d = all.match(new RegExp('^[|*\\s]*' + lab + '[|*\\s]*' + dt + '[|*\\s]*(\\d{1,2}:\\d{2})?', 'm')) || all.match(new RegExp(lab + ':\\s*' + dt)); if(d){ H[k + 'Date'] = ymd(d[1], d[2], d[3]); H[k + 'Time'] = d[4] ? d[4].padStart(5, '0') : ''; } };
       at('체크인', 'in'); at('체크아웃', 'out');
     }
     return H.name && H.inDate && H.outDate ? H : null;
